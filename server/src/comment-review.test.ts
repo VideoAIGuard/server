@@ -3,15 +3,19 @@ import { describe, expect, it } from 'vitest';
 import {
   AD_SYSTEM_PROMPT,
   AI_SYSTEM_PROMPT,
+  BILIBILI_OFFICIAL_AI_NOTICE_ID,
   SCAM_SYSTEM_PROMPT,
   checkCommentWhitelist,
   evaluateDualChannelReview,
+  evaluateOfficialAiAccountReport,
   extractVerifiedComment,
   fetchBilibiliFollowerCount,
   getSystemPromptForCategory,
+  isBilibiliOfficialAiNotice,
   isLlmReviewConfigured,
   parseBilibiliLevel,
   parseCommentReport,
+  parseOfficialAiAccountReport,
   parseStoredCommentCategory,
   type BilibiliReply,
   type CommentBlockCategory,
@@ -295,6 +299,91 @@ describe('评论核验、白名单与三分类双通道复核', () => {
     });
     expect(res).toEqual({ status: 'unverified' });
     expect(store.shared.size).toBe(0);
+  });
+
+  it('B 站官方 AI 账号标记（sys_notice.id === 78）：AI 举报直通免 LLM，独立接口严格执行白名单保护', async () => {
+    expect(isBilibiliOfficialAiNotice({ id: BILIBILI_OFFICIAL_AI_NOTICE_ID, content: '此账号疑为AI账号，请注意甄别内容真实性' })).toBe(true);
+    expect(isBilibiliOfficialAiNotice({ id: 0, content: '此账号疑为AI账号' })).toBe(true);
+    expect(isBilibiliOfficialAiNotice({})).toBe(false);
+    expect(isBilibiliOfficialAiNotice({ id: 12, content: '普通提醒' })).toBe(false);
+
+    expect(parseOfficialAiAccountReport({ uid: '3747581299526926' })).toEqual({ uid: '3747581299526926' });
+    expect(parseOfficialAiAccountReport({ uid: '0' })).toBeNull();
+    expect(parseOfficialAiAccountReport({ uid: 'abc' })).toBeNull();
+
+    // 1. AI 举报命中官方标识时，直接发布并跳过 LLM
+    const storeFast = createMemoryStore();
+    let llmCalled = false;
+    const fastRes = await evaluateDualChannelReview({
+      store: storeFast,
+      report: { ...sampleReport, category: 'ai' },
+      reporterId: 'install-A',
+      verdictKey: 'k-official',
+      verifyComment: async () => makeVerified({ level: 2, follower: 3 }),
+      checkOfficialAi: async () => true,
+      reviewWithLlm: async () => { llmCalled = true; return false; },
+    });
+    expect(fastRes).toEqual({ status: 'ok', shared: true, reason: 'bili_official', category: 'ai' });
+    expect(llmCalled).toBe(false);
+    expect(storeFast.shared.get(sampleReport.uid)).toBe('bili_official:ai');
+
+    // 2. 独立官方复核接口：普通低等级低粉官方 AI 号直接发布
+    const storeOfficial = createMemoryStore();
+    const okOfficial = await evaluateOfficialAiAccountReport({
+      store: storeOfficial,
+      uid: '3747581299526926',
+      verifySpaceAccount: async (uid) => ({
+        uid, nickname: '琉鱼LV666', level: 2, follower: 1, isOfficialAi: true, noticeContent: '此账号疑为AI账号，请注意甄别内容真实性',
+      }),
+    });
+    expect(okOfficial).toEqual({ status: 'ok', shared: true, reason: 'bili_official', category: 'ai' });
+    expect(storeOfficial.shared.get('3747581299526926')).toBe('bili_official:ai');
+
+    // 3. 已发布账号直接返回 already_shared
+    const again = await evaluateOfficialAiAccountReport({
+      store: storeOfficial,
+      uid: '3747581299526926',
+      verifySpaceAccount: async () => { throw new Error('不应重复请求空间接口'); },
+    });
+    expect(again).toEqual({ status: 'ok', shared: true, reason: 'already_shared', category: 'ai' });
+
+    // 4. 白名单硬保护：即使带官方标，LV6 或粉丝 > 100 仍不入共享名单
+    const wlLevel = await evaluateOfficialAiAccountReport({
+      store: storeOfficial,
+      uid: '888001',
+      verifySpaceAccount: async (uid) => ({
+        uid, nickname: '满级号', level: 6, follower: 5, isOfficialAi: true, noticeContent: '此账号疑为AI账号',
+      }),
+    });
+    expect(wlLevel).toEqual({ status: 'whitelisted', whitelistReason: 'level_6', category: 'ai' });
+    expect(storeOfficial.shared.has('888001')).toBe(false);
+
+    const wlFans = await evaluateOfficialAiAccountReport({
+      store: storeOfficial,
+      uid: '888002',
+      verifySpaceAccount: async (uid) => ({
+        uid, nickname: '大号', level: 3, follower: 250, isOfficialAi: true, noticeContent: '此账号疑为AI账号',
+      }),
+    });
+    expect(wlFans).toEqual({ status: 'whitelisted', whitelistReason: 'high_followers', category: 'ai' });
+    expect(storeOfficial.shared.has('888002')).toBe(false);
+
+    // 5. 未带官方标识或接口不可用时均不发布
+    const notOfficial = await evaluateOfficialAiAccountReport({
+      store: storeOfficial,
+      uid: '888003',
+      verifySpaceAccount: async (uid) => ({
+        uid, nickname: '路人', level: 2, follower: 0, isOfficialAi: false, noticeContent: '',
+      }),
+    });
+    expect(notOfficial).toEqual({ status: 'not_official_ai', shared: false, reason: 'not_official_ai', category: 'ai' });
+
+    const unavailable = await evaluateOfficialAiAccountReport({
+      store: storeOfficial,
+      uid: '888004',
+      verifySpaceAccount: async () => null,
+    });
+    expect(unavailable).toEqual({ status: 'unavailable', shared: false, reason: 'unavailable', category: 'ai' });
   });
 
   it('真实 B 站 /x/v2/reply/detail 与 /x/relation/stat 接口返回可解析的等级、昵称与粉丝数', async () => {

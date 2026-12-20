@@ -9,9 +9,12 @@
  * 4. 双通道判定：未配置 LLM 时走 2 名独立用户标记通道；已配置 LLM 时走「分类专属 LLM 审核 + 2 名独立用户」双通道。
  */
 
+import md5 from 'md5';
+
 export const QUORUM_THRESHOLD = 2;
 export const WHITELIST_MIN_LEVEL = 6;
 export const WHITELIST_MIN_FOLLOWERS = 100;
+export const BILIBILI_OFFICIAL_AI_NOTICE_ID = 78;
 
 export type CommentBlockCategory = 'ai' | 'ad' | 'scam';
 export type WhitelistReason = 'video_owner' | 'level_6' | 'high_followers';
@@ -102,6 +105,21 @@ export interface CommentReviewStore {
   saveVerdict(key: string, uid: string, approved: boolean, category?: CommentBlockCategory): Promise<void> | void;
 }
 
+export interface BilibiliSpaceNotice {
+  id?: number;
+  content?: string;
+  notice_type?: number;
+}
+
+export interface BilibiliSpaceAccountInfo {
+  uid: string;
+  nickname: string;
+  level: number | null;
+  follower: number | null;
+  isOfficialAi: boolean;
+  noticeContent: string;
+}
+
 export type DualChannelReviewResult =
   | { status: 'unverified' }
   | {
@@ -112,10 +130,35 @@ export type DualChannelReviewResult =
   | {
     status: 'ok';
     shared: boolean;
-    reason: 'already_shared' | 'quorum' | 'llm' | 'quorum_pending';
+    reason: 'already_shared' | 'bili_official' | 'quorum' | 'llm' | 'quorum_pending';
     category: CommentBlockCategory;
     reporters?: number;
     threshold?: number;
+  };
+
+export type OfficialAiReviewResult =
+  | {
+    status: 'ok';
+    shared: true;
+    reason: 'already_shared' | 'bili_official';
+    category: 'ai';
+  }
+  | {
+    status: 'whitelisted';
+    whitelistReason: WhitelistReason;
+    category: 'ai';
+  }
+  | {
+    status: 'not_official_ai';
+    shared: false;
+    reason: 'not_official_ai';
+    category: 'ai';
+  }
+  | {
+    status: 'unavailable';
+    shared: false;
+    reason: 'unavailable';
+    category: 'ai';
   };
 
 /** AI 评论复核提示词。 */
@@ -208,6 +251,18 @@ export function parseCommentReport(body: Partial<CommentReport> | null | undefin
   const text = normalizeCommentText(body.text);
   if (!text) return null;
   return { aid: body.aid, replyId: body.replyId, uid: body.uid, text, rootId: body.rootId, category };
+}
+
+export function parseOfficialAiAccountReport(body: { uid?: unknown } | null | undefined): { uid: string } | null {
+  if (!body || !validId(body.uid)) return null;
+  return { uid: body.uid };
+}
+
+/** 判定 B 站空间接口返回的 sys_notice 是否为「疑为 AI 账号」官方标识（id=78 或正文含 AI账号）。 */
+export function isBilibiliOfficialAiNotice(notice: BilibiliSpaceNotice | null | undefined): boolean {
+  if (!notice || typeof notice !== 'object') return false;
+  if (notice.id === BILIBILI_OFFICIAL_AI_NOTICE_ID) return true;
+  return typeof notice.content === 'string' && notice.content.includes('AI账号');
 }
 
 export function parseBilibiliLevel(value: unknown): number | null {
@@ -315,6 +370,154 @@ export async function fetchBilibiliFollowerCount(
       code?: number; data?: { follower?: unknown };
     } | null;
     return result?.code === 0 ? parseFollowerCount(result.data?.follower) : null;
+  } catch {
+    return null;
+  }
+}
+
+const WBI_MIXIN_KEY_ENC_TAB = [
+  46, 47, 18, 2, 53, 8, 23, 32, 15, 50, 10, 31, 58, 3, 45, 35, 27, 43, 5, 49,
+  33, 9, 42, 19, 29, 28, 14, 39, 12, 38, 41, 13, 37, 48, 7, 16, 24, 55, 40,
+  61, 26, 17, 0, 1, 60, 51, 30, 4, 22, 25, 54, 21, 56, 59, 6, 63, 57, 62, 11,
+  36, 20, 34, 44, 52,
+];
+const BILIBILI_SPACE_UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+const BILIBILI_SPACE_DM_PARAMS = {
+  token: '',
+  platform: 'web',
+  web_location: '1550101',
+  dm_img_list: '[]',
+  dm_img_str: 'V2ViR0wgMS4wIChPcGVuR0wgRVMgMi4wIENocm9taXVtKQ',
+  dm_cover_img_str: 'QU5HTEUgKEFwcGxlLCBBTkdMRSBNZXRhbCBSZW5kZXJlcjogQXBwbGUgTTEsIFVuc3BlY2lmaWVkIFZlcnNpb24pR29vZ2xlIEluYy4gKEFwcGxl',
+  dm_img_inter: '{"ds":[],"wh":[3557,1996,42],"of":[0,0,0]}',
+};
+const WBI_KEYS_TTL_MS = 6 * 60 * 60 * 1000;
+const BUVID_COOKIE_TTL_MS = 12 * 60 * 60 * 1000;
+
+let cachedWbiKeys: { mixinKey: string; expiresAt: number } | null = null;
+let cachedBuvidCookie: { cookie: string; expiresAt: number } | null = null;
+
+function computeWbiMixinKey(imgKey: string, subKey: string): string {
+  const orig = imgKey + subKey;
+  return WBI_MIXIN_KEY_ENC_TAB.map((index) => orig[index] ?? '').join('').slice(0, 32);
+}
+
+function signWbiQuery(params: Record<string, string | number>, mixinKey: string): string {
+  const signed: Record<string, string | number> = {
+    ...params,
+    wts: Math.floor(Date.now() / 1000),
+  };
+  const query = Object.keys(signed)
+    .sort()
+    .map((key) => `${encodeURIComponent(key)}=${encodeURIComponent(String(signed[key]).replace(/[!'()*]/g, ''))}`)
+    .join('&');
+  return `${query}&w_rid=${md5(query + mixinKey)}`;
+}
+
+async function getBilibiliWbiMixinKey(signal: AbortSignal): Promise<string | null> {
+  if (cachedWbiKeys && Date.now() < cachedWbiKeys.expiresAt) return cachedWbiKeys.mixinKey;
+  try {
+    const response = await fetch('https://api.bilibili.com/x/web-interface/nav', {
+      headers: { 'User-Agent': BILIBILI_SPACE_UA, Referer: 'https://www.bilibili.com/' },
+      signal,
+      redirect: 'error',
+    });
+    if (!response.ok) return null;
+    const payload = await response.json().catch(() => null) as {
+      data?: { wbi_img?: { img_url?: string; sub_url?: string } };
+    } | null;
+    const imgUrl = payload?.data?.wbi_img?.img_url;
+    const subUrl = payload?.data?.wbi_img?.sub_url;
+    if (!imgUrl || !subUrl) return null;
+    const imgKey = imgUrl.slice(imgUrl.lastIndexOf('/') + 1, imgUrl.lastIndexOf('.'));
+    const subKey = subUrl.slice(subUrl.lastIndexOf('/') + 1, subUrl.lastIndexOf('.'));
+    if (!imgKey || !subKey) return null;
+    const mixinKey = computeWbiMixinKey(imgKey, subKey);
+    cachedWbiKeys = { mixinKey, expiresAt: Date.now() + WBI_KEYS_TTL_MS };
+    return mixinKey;
+  } catch {
+    return null;
+  }
+}
+
+async function getBilibiliBuvidCookie(signal: AbortSignal): Promise<string> {
+  if (cachedBuvidCookie && Date.now() < cachedBuvidCookie.expiresAt) return cachedBuvidCookie.cookie;
+  try {
+    const response = await fetch('https://api.bilibili.com/x/frontend/finger/spi', {
+      headers: { 'User-Agent': BILIBILI_SPACE_UA, Referer: 'https://www.bilibili.com/' },
+      signal,
+      redirect: 'error',
+    });
+    if (!response.ok) return '';
+    const payload = await response.json().catch(() => null) as {
+      code?: number;
+      data?: { b_3?: string; b_4?: string };
+    } | null;
+    const parts: string[] = [];
+    if (payload?.code === 0 && typeof payload.data?.b_3 === 'string' && payload.data.b_3) {
+      parts.push(`buvid3=${payload.data.b_3}`);
+    }
+    if (payload?.code === 0 && typeof payload.data?.b_4 === 'string' && payload.data.b_4) {
+      parts.push(`buvid4=${payload.data.b_4}`);
+    }
+    const cookie = parts.join('; ');
+    if (cookie) cachedBuvidCookie = { cookie, expiresAt: Date.now() + BUVID_COOKIE_TTL_MS };
+    return cookie;
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * 向 B 站空间接口查询账号的官方 AI 标识（sys_notice.id === 78）、等级与粉丝数。
+ * 空间接口在非国内出口 IP 或风控时可能返回 -352，此时返回 null，不中断原有 LLM/双用户复核流程。
+ */
+export async function fetchBilibiliSpaceAccountInfo(
+  uid: string,
+  signal: AbortSignal,
+  cookie?: string,
+): Promise<BilibiliSpaceAccountInfo | null> {
+  if (!validId(uid)) return null;
+  try {
+    const [mixinKey, buvidCookie, follower] = await Promise.all([
+      getBilibiliWbiMixinKey(signal),
+      cookie ? Promise.resolve(cookie) : getBilibiliBuvidCookie(signal),
+      fetchBilibiliFollowerCount(uid, signal, cookie),
+    ]);
+    if (!mixinKey) return null;
+    const query = signWbiQuery({ mid: uid, ...BILIBILI_SPACE_DM_PARAMS }, mixinKey);
+    const headers = new Headers({
+      'User-Agent': BILIBILI_SPACE_UA,
+      Referer: `https://space.bilibili.com/${uid}`,
+      Origin: 'https://space.bilibili.com',
+    });
+    const finalCookie = cookie || buvidCookie;
+    if (finalCookie) headers.set('Cookie', finalCookie);
+
+    const response = await fetch(`https://api.bilibili.com/x/space/wbi/acc/info?${query}`, {
+      headers,
+      signal,
+      redirect: 'error',
+    });
+    if (!response.ok) return null;
+    const payload = await response.json().catch(() => null) as {
+      code?: number;
+      data?: {
+        name?: string;
+        level?: unknown;
+        sys_notice?: BilibiliSpaceNotice | null;
+      };
+    } | null;
+    if (payload?.code !== 0 || !payload.data) return null;
+    const notice = payload.data.sys_notice;
+    return {
+      uid,
+      nickname: typeof payload.data.name === 'string' ? payload.data.name.trim() : '',
+      level: parseBilibiliLevel(payload.data.level),
+      follower,
+      isOfficialAi: isBilibiliOfficialAiNotice(notice),
+      noticeContent: typeof notice?.content === 'string' ? notice.content.trim() : '',
+    };
   } catch {
     return null;
   }
@@ -468,9 +671,10 @@ export async function evaluateDualChannelReview(options: {
   reporterId: string;
   verdictKey: string;
   verifyComment: (report: CommentReport) => Promise<VerifiedComment | null>;
+  checkOfficialAi?: (uid: string) => Promise<boolean>;
   reviewWithLlm?: (comment: VerifiedComment, category: CommentBlockCategory) => Promise<boolean>;
 }): Promise<DualChannelReviewResult> {
-  const { store, report, reporterId, verdictKey, verifyComment, reviewWithLlm } = options;
+  const { store, report, reporterId, verdictKey, verifyComment, checkOfficialAi, reviewWithLlm } = options;
   const category = report.category;
 
   if (await store.isShared(report.uid)) {
@@ -483,6 +687,15 @@ export async function evaluateDualChannelReview(options: {
   const whitelistReason = checkCommentWhitelist(verified);
   if (whitelistReason !== null) {
     return { status: 'whitelisted', whitelistReason, category };
+  }
+
+  // AI 评论举报若命中 B 站官方 sys_notice.id === 78，零模型成本直接入共享名单。
+  if (category === 'ai' && checkOfficialAi) {
+    const isOfficialAi = await checkOfficialAi(report.uid).catch(() => false);
+    if (isOfficialAi) {
+      await store.publishUid(report.uid, 'bili_official:ai', 'ai');
+      return { status: 'ok', shared: true, reason: 'bili_official', category: 'ai' };
+    }
   }
 
   const { reporters, published } = await store.recordReporter(report.uid, reporterId, QUORUM_THRESHOLD, category);
@@ -513,4 +726,41 @@ export async function evaluateDualChannelReview(options: {
     reporters,
     threshold: QUORUM_THRESHOLD,
   };
+}
+
+/**
+ * 服务端独立复核前端巡检上报的官方 AI 账号（sys_notice.id === 78）。
+ * 不信任客户端上报，由服务端自行查询空间接口与粉丝数并执行同一套白名单硬保护。
+ */
+export async function evaluateOfficialAiAccountReport(options: {
+  store: CommentReviewStore;
+  uid: string;
+  verifySpaceAccount: (uid: string) => Promise<BilibiliSpaceAccountInfo | null>;
+}): Promise<OfficialAiReviewResult> {
+  const { store, uid, verifySpaceAccount } = options;
+
+  if (await store.isShared(uid)) {
+    return { status: 'ok', shared: true, reason: 'already_shared', category: 'ai' };
+  }
+
+  const info = await verifySpaceAccount(uid);
+  if (!info) {
+    return { status: 'unavailable', shared: false, reason: 'unavailable', category: 'ai' };
+  }
+
+  const whitelistReason = checkCommentWhitelist({
+    isVideoOwner: false,
+    level: info.level,
+    follower: info.follower,
+  });
+  if (whitelistReason !== null) {
+    return { status: 'whitelisted', whitelistReason, category: 'ai' };
+  }
+
+  if (!info.isOfficialAi) {
+    return { status: 'not_official_ai', shared: false, reason: 'not_official_ai', category: 'ai' };
+  }
+
+  await store.publishUid(uid, 'bili_official:ai', 'ai');
+  return { status: 'ok', shared: true, reason: 'bili_official', category: 'ai' };
 }

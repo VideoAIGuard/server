@@ -6,9 +6,12 @@ import {
 } from '../../server/src/validate';
 import {
   evaluateDualChannelReview,
+  evaluateOfficialAiAccountReport,
+  fetchBilibiliSpaceAccountInfo,
   fetchVerifiedBilibiliComment,
   isLlmReviewConfigured,
   parseCommentReport,
+  parseOfficialAiAccountReport,
   parseStoredCommentCategory,
   reviewCommentWithFetch,
   sha256Hex,
@@ -186,6 +189,10 @@ export default {
           reporterId,
           verdictKey,
           verifyComment: (item) => fetchVerifiedBilibiliComment(item, env.BILIBILI_REVIEW_COOKIE),
+          checkOfficialAi: async (uid) => {
+            const info = await fetchBilibiliSpaceAccountInfo(uid, AbortSignal.timeout(6_000), env.BILIBILI_REVIEW_COOKIE);
+            return info?.isOfficialAi === true;
+          },
           reviewWithLlm: llmEnabled
             ? (comment, category) => reviewCommentWithFetch(comment, modelConfig, category)
             : undefined,
@@ -215,6 +222,52 @@ export default {
       } catch (error) {
         console.warn('评论复核失败', error instanceof Error ? error.message : '未知错误');
         return errorResponse('评论复核暂不可用', 502);
+      }
+    }
+
+    // POST /api/ai-comment-blocklist/official（服务端独立复核 B 站官方 AI 账号标识）
+    if (request.method === 'POST' && url.pathname === '/api/ai-comment-blocklist/official') {
+      let body: { uid?: unknown };
+      try {
+        body = await request.json() as { uid?: unknown };
+      } catch {
+        return errorResponse('请求体必须是 JSON', 400);
+      }
+      const report = parseOfficialAiAccountReport(body);
+      if (!report) return errorResponse('需要有效的作者 UID', 400);
+
+      try {
+        const result = await evaluateOfficialAiAccountReport({
+          store: createKvCommentStore(env.VIDEO_AD_GUARD_KV),
+          uid: report.uid,
+          verifySpaceAccount: (uid) => fetchBilibiliSpaceAccountInfo(
+            uid,
+            AbortSignal.timeout(6_000),
+            env.BILIBILI_REVIEW_COOKIE,
+          ),
+        });
+        if (result.status === 'whitelisted') {
+          return jsonResponse({
+            success: true,
+            data: {
+              shared: false,
+              reason: 'whitelisted',
+              whitelistReason: result.whitelistReason,
+              category: result.category,
+            },
+          });
+        }
+        return jsonResponse({
+          success: true,
+          data: {
+            shared: result.shared,
+            reason: result.reason,
+            category: result.category,
+          },
+        });
+      } catch (error) {
+        console.warn('官方 AI 账号复核失败', error instanceof Error ? error.message : '未知错误');
+        return errorResponse('官方 AI 账号复核暂不可用', 502);
       }
     }
 

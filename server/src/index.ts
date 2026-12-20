@@ -16,7 +16,7 @@
 import express from 'express';
 import { AI_SCRIPT_KV_PREFIX, kvGet, kvPut, initDb, listSharedAiCommentEntries } from './db';
 import { apiError, enrollment, protectedApi } from './api-access';
-import { postCommentReview } from './comment-review';
+import { postCommentReview, postOfficialAiAccountReview } from './comment-review';
 import { maybeCleanupRateLimit, checkRateLimit, RATE_LIMITS } from './rateLimit';
 import { AI_SCRIPT_LABEL_PREFIX, isValidCid, mergePartCache, PartCache, readLabelCache, selectVideoRecord } from './part-cache';
 import {
@@ -203,6 +203,14 @@ app.post('/api/ai-comment-blocklist', async (req, res) => {
     return errorResponse(res, '请求过于频繁', 429);
   }
   await postCommentReview(req, res);
+});
+
+app.post('/api/ai-comment-blocklist/official', async (req, res) => {
+  maybeCleanupRateLimit();
+  if (!checkRateLimit(`ai-comment:official:${req.ip}`, RATE_LIMITS.saveOfficialAiAccount)) {
+    return errorResponse(res, '请求过于频繁', 429);
+  }
+  await postOfficialAiAccountReview(req, res);
 });
 
 // POST /api/batch：批量查询广告与 AI 感评分（首页卡片标注用）

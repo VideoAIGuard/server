@@ -17,15 +17,19 @@ import {
 import { checkRateLimit } from './rateLimit';
 import {
   evaluateDualChannelReview,
+  evaluateOfficialAiAccountReport,
   extractVerifiedComment,
+  fetchBilibiliSpaceAccountInfo,
   fetchVerifiedBilibiliComment,
   isLlmReviewConfigured,
   parseBilibiliLevel,
   parseCommentReport,
+  parseOfficialAiAccountReport,
   sha256Hex,
   type BilibiliReply,
   type CommentReviewStore,
   type DualChannelReviewResult,
+  type OfficialAiReviewResult,
 } from './comment-review-core';
 import { getEnvReviewModelConfig, reviewComment } from './comment-review-model';
 
@@ -33,6 +37,7 @@ export { extractVerifiedComment, parseBilibiliLevel, type BilibiliReply };
 
 const MAX_CONCURRENT = 2;
 const reviewInFlight = new Map<string, Promise<DualChannelReviewResult>>();
+const officialInFlight = new Map<string, Promise<OfficialAiReviewResult>>();
 
 const lmdbStore: CommentReviewStore = {
   isShared: (uid) => isSharedAiCommentUid(uid),
@@ -64,6 +69,10 @@ export async function postCommentReview(req: Request, res: Response): Promise<vo
       reporterId,
       verdictKey,
       verifyComment: (item) => fetchVerifiedBilibiliComment(item, process.env.BILIBILI_REVIEW_COOKIE),
+      checkOfficialAi: async (uid) => {
+        const info = await fetchBilibiliSpaceAccountInfo(uid, AbortSignal.timeout(6_000), process.env.BILIBILI_REVIEW_COOKIE);
+        return info?.isOfficialAi === true;
+      },
       reviewWithLlm: llmEnabled ? (comment, category) => reviewComment(comment, category) : undefined,
     }).finally(() => reviewInFlight.delete(inFlightKey));
     reviewInFlight.set(inFlightKey, job);
@@ -100,5 +109,57 @@ export async function postCommentReview(req: Request, res: Response): Promise<vo
       : { type: error instanceof Error ? error.name : 'UnknownError', message: error instanceof Error ? error.message : '' };
     console.warn('评论复核失败', detail);
     apiError(res, 502, '评论复核暂不可用');
+  }
+}
+
+/** 复核前端低频巡检上报的 B 站官方 AI 账号标识（sys_notice.id === 78），通过白名单校验后入共享池。 */
+export async function postOfficialAiAccountReview(req: Request, res: Response): Promise<void> {
+  const report = parseOfficialAiAccountReport(req.body);
+  if (!report) return apiError(res, 400, '需要有效的作者 UID');
+  const reporterId = String(res.locals.installId || '');
+  if (!checkRateLimit(`comment:official:install:${reporterId}`, { max: 8, windowMs: 60_000 })) {
+    return apiError(res, 429, '官方标识上报过于频繁');
+  }
+
+  let job = officialInFlight.get(report.uid);
+  if (!job) {
+    if (officialInFlight.size >= MAX_CONCURRENT) return apiError(res, 429, '复核繁忙，请稍后重试');
+    job = evaluateOfficialAiAccountReport({
+      store: lmdbStore,
+      uid: report.uid,
+      verifySpaceAccount: (uid) => fetchBilibiliSpaceAccountInfo(
+        uid,
+        AbortSignal.timeout(6_000),
+        process.env.BILIBILI_REVIEW_COOKIE,
+      ),
+    }).finally(() => officialInFlight.delete(report.uid));
+    officialInFlight.set(report.uid, job);
+  }
+
+  try {
+    const result = await job;
+    if (result.status === 'whitelisted') {
+      res.json({
+        success: true,
+        data: {
+          shared: false,
+          reason: 'whitelisted',
+          whitelistReason: result.whitelistReason,
+          category: result.category,
+        },
+      });
+      return;
+    }
+    res.json({
+      success: true,
+      data: {
+        shared: result.shared,
+        reason: result.reason,
+        category: result.category,
+      },
+    });
+  } catch (error) {
+    console.warn('官方 AI 账号复核失败', error instanceof Error ? error.message : '未知错误');
+    apiError(res, 502, '官方 AI 账号复核暂不可用');
   }
 }

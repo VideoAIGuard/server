@@ -10,7 +10,11 @@
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^4.20250101.0",
+    "@types/md5": "^2.3.6",
     "vitest": "^4.1.5",
     "wrangler": "^3.0.0"
+  },
+  "dependencies": {
+    "md5": "^2.3.0"
   }
 }

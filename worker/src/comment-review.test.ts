@@ -98,4 +98,29 @@ describe('Cloudflare Worker 功能同步与三分类评论复核', () => {
     }), env);
     expect(badCategoryRes.status).toBe(400);
   });
+
+  it('POST /api/ai-comment-blocklist/official 校验 UID 并对已共享账号直接返回 already_shared', async () => {
+    const kv = createMemoryKv();
+    const store = createKvCommentStore(kv);
+    await store.publishUid('3747581299526926', 'bili_official:ai', 'ai');
+    const env: Env = { VIDEO_AD_GUARD_KV: kv };
+
+    const badUidRes = await worker.fetch(new Request('https://cf.example.com/api/ai-comment-blocklist/official', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ uid: 'not-a-uid' }),
+    }), env);
+    expect(badUidRes.status).toBe(400);
+
+    const alreadyRes = await worker.fetch(new Request('https://cf.example.com/api/ai-comment-blocklist/official', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ uid: '3747581299526926' }),
+    }), env);
+    expect(alreadyRes.status).toBe(200);
+    expect(await alreadyRes.json()).toEqual({
+      success: true,
+      data: { shared: true, reason: 'already_shared', category: 'ai' },
+    });
+  });
 });
