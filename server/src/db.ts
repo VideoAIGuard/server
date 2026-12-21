@@ -5,7 +5,9 @@ import { join } from 'node:path';
 import {
   parseStoredCommentCategory,
   type CommentBlockCategory,
+  type CommentReviewStore,
   type SharedCommentEntry,
+  type SocialCommentPlatform,
 } from './comment-review-core';
 
 const DB_PATH = process.env.DB_PATH || join(process.cwd(), 'data', 'cache.lmdb');
@@ -149,6 +151,67 @@ export function listSharedAiCommentEntries(): SharedCommentEntry[] {
 /** 读取已发布的共享作者 UID 列表（兼容旧客户端）。 */
 export function listSharedAiCommentUids(): string[] {
   return listSharedAiCommentEntries().map(entry => entry.uid);
+}
+
+/** 按社交平台构造独立前缀的 LMDB 评论复核存储（抖音、小红书与 B 站互不混用）。 */
+export function createSocialCommentLmdbStore(platform: SocialCommentPlatform): CommentReviewStore {
+  const sharedPrefix = `social-comment-reviewed:${platform}:`;
+  const verdictPrefix = `social-comment-verdict:${platform}:`;
+  const reportersPrefix = `social-comment-reporters:${platform}:`;
+  return {
+    isShared: (authorId) => kvGet(sharedPrefix + authorId) !== null,
+    publishUid: (authorId, source) => kvPut(sharedPrefix + authorId, source),
+    recordReporter: (authorId, reporterId, threshold = 2, category: CommentBlockCategory = 'ai') => {
+      const store = getDb();
+      return store.transactionSync(() => {
+        const key = reportersPrefix + authorId;
+        const raw = store.get(key);
+        let list: string[] = [];
+        if (raw) {
+          try {
+            const parsed = JSON.parse(raw);
+            if (Array.isArray(parsed)) list = parsed.filter((item): item is string => typeof item === 'string');
+          } catch {
+            list = [];
+          }
+        }
+        if (!list.includes(reporterId)) {
+          list.push(reporterId);
+          store.putSync(key, JSON.stringify(list));
+        }
+        const published = list.length >= threshold;
+        if (published && store.get(sharedPrefix + authorId) === undefined) {
+          store.putSync(sharedPrefix + authorId, `quorum:${category}`);
+        }
+        return { reporters: list.length, published };
+      });
+    },
+    readVerdict: (key) => {
+      const value = kvGet(verdictPrefix + key);
+      return value === null ? undefined : value === '1';
+    },
+    saveVerdict: (key, authorId, approved, category: CommentBlockCategory = 'ai') => {
+      const store = getDb();
+      store.transactionSync(() => {
+        store.putSync(verdictPrefix + key, approved ? '1' : '0');
+        if (approved) store.putSync(sharedPrefix + authorId, `llm:${category}`);
+      });
+    },
+  };
+}
+
+/** 读取指定社交平台（douyin / xiaohongshu）已发布的共享屏蔽作者及分类。 */
+export function listSharedSocialCommentEntries(platform: SocialCommentPlatform): SharedCommentEntry[] {
+  const prefix = `social-comment-reviewed:${platform}:`;
+  const end = `social-comment-reviewed:${platform};`;
+  const entries: SharedCommentEntry[] = [];
+  for (const { key, value } of getDb().getRange({ start: prefix, end })) {
+    entries.push({
+      uid: key.slice(prefix.length),
+      category: parseStoredCommentCategory(value),
+    });
+  }
+  return entries;
 }
 
 /** 测试用：关闭连接。 */

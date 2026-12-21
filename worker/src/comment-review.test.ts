@@ -123,4 +123,66 @@ describe('Cloudflare Worker 功能同步与三分类评论复核', () => {
       data: { shared: true, reason: 'already_shared', category: 'ai' },
     });
   });
+
+  it('GET / POST /api/ai-comment-blocklist/(douyin|xiaohongshu) 平台隔离存储并支持双独立用户入池', async () => {
+    const kv = createMemoryKv();
+    const env: Env = { VIDEO_AD_GUARD_KV: kv };
+    const secUid = 'MS4wLjABAAAA_douyin_spam_user_00000001';
+
+    const r1 = await worker.fetch(new Request('https://cf.example.com/api/ai-comment-blocklist/douyin', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-VAG-Install': '11111111-1111-4111-8111-111111111111',
+      },
+      body: JSON.stringify({
+        contentId: '7721387154357666587',
+        authorId: secUid,
+        text: '看我主页置顶领资料',
+        category: 'ad',
+      }),
+    }), env);
+    expect(r1.status).toBe(200);
+    expect(await r1.json()).toMatchObject({
+      success: true,
+      data: { shared: false, reason: 'quorum_pending', category: 'ad', reporters: 1, threshold: 2 },
+    });
+
+    const r2 = await worker.fetch(new Request('https://cf.example.com/api/ai-comment-blocklist/douyin', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-VAG-Install': '22222222-2222-4222-8222-222222222222',
+      },
+      body: JSON.stringify({
+        contentId: '7721387154357666587',
+        authorId: secUid,
+        text: '看我主页置顶领资料',
+        category: 'ad',
+      }),
+    }), env);
+    expect(r2.status).toBe(200);
+    expect(await r2.json()).toMatchObject({
+      success: true,
+      data: { shared: true, reason: 'quorum', category: 'ad', reporters: 2, threshold: 2 },
+    });
+
+    // 抖音列表返回该作者，小红书列表和 B 站列表为空（严格平台隔离）
+    const dyList = await worker.fetch(new Request('https://cf.example.com/api/ai-comment-blocklist/douyin'), env);
+    expect(await dyList.json()).toEqual({
+      success: true,
+      data: {
+        platform: 'douyin',
+        authors: [secUid],
+        uids: [secUid],
+        entries: [{ uid: secUid, authorId: secUid, category: 'ad' }],
+      },
+    });
+
+    const xhsList = await worker.fetch(new Request('https://cf.example.com/api/ai-comment-blocklist/xiaohongshu'), env);
+    expect(await xhsList.json()).toEqual({
+      success: true,
+      data: { platform: 'xiaohongshu', authors: [], uids: [], entries: [] },
+    });
+  });
 });

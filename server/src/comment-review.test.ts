@@ -8,6 +8,7 @@ import {
   checkCommentWhitelist,
   evaluateDualChannelReview,
   evaluateOfficialAiAccountReport,
+  evaluateSocialCommentReview,
   extractVerifiedComment,
   fetchBilibiliFollowerCount,
   getSystemPromptForCategory,
@@ -16,6 +17,7 @@ import {
   parseBilibiliLevel,
   parseCommentReport,
   parseOfficialAiAccountReport,
+  parseSocialCommentReport,
   parseStoredCommentCategory,
   type BilibiliReply,
   type CommentBlockCategory,
@@ -384,6 +386,79 @@ describe('评论核验、白名单与三分类双通道复核', () => {
       verifySpaceAccount: async () => null,
     });
     expect(unavailable).toEqual({ status: 'unavailable', shared: false, reason: 'unavailable', category: 'ai' });
+  });
+
+  it('抖音与小红书评论复核：单用户+LLM 或双独立用户入池，原作者受白名单保护', async () => {
+    const dyReport = parseSocialCommentReport('douyin', {
+      contentId: '7721387154357666587',
+      commentId: '7721394378488922895',
+      authorId: 'MS4wLjABAAAA_bot_sec_uid_000000000001',
+      text: '不是你不努力，而是你还没用对方法——欢迎看我主页置顶。',
+      nickname: '某推广助手',
+      sign: '主页看置顶领资料',
+      category: 'ad',
+    });
+    expect(dyReport).not.toBeNull();
+    expect(parseSocialCommentReport('douyin', { contentId: 'bad', authorId: 'short', text: 'hi' })).toBeNull();
+
+    // 1. 单用户 + LLM 通过立即发布
+    const dyStore = createMemoryStore();
+    const llmPass = await evaluateSocialCommentReview({
+      store: dyStore,
+      report: dyReport!,
+      reporterId: 'install-1',
+      verdictKey: 'dy-k1',
+      reviewWithLlm: async () => true,
+    });
+    expect(llmPass).toEqual({ status: 'ok', shared: true, reason: 'llm', category: 'ad', reporters: 1, threshold: 2 });
+    expect(dyStore.shared.get(dyReport!.authorId)).toBe('llm:ad');
+
+    // 2. 小红书：未通过 LLM / 无 LLM 时，两名独立用户举报入池
+    const xhsReport = parseSocialCommentReport('xiaohongshu', {
+      contentId: '6b27935e0000000028023b4d',
+      commentId: '6b27ab1a000000002c001c01',
+      authorId: '698956ea0000000019031991',
+      text: '看完深有同感，真正拉开差距的从来是行动力。',
+      nickname: '生活笔记助手',
+      category: 'ai',
+    });
+    expect(xhsReport).not.toBeNull();
+    const xhsStore = createMemoryStore();
+    const first = await evaluateSocialCommentReview({
+      store: xhsStore,
+      report: xhsReport!,
+      reporterId: 'install-A',
+      verdictKey: 'xhs-k1',
+      reviewWithLlm: async () => false,
+    });
+    expect(first).toEqual({ status: 'ok', shared: false, reason: 'quorum_pending', category: 'ai', reporters: 1, threshold: 2 });
+
+    const second = await evaluateSocialCommentReview({
+      store: xhsStore,
+      report: xhsReport!,
+      reporterId: 'install-B',
+      verdictKey: 'xhs-k1',
+      reviewWithLlm: async () => false,
+    });
+    expect(second).toEqual({ status: 'ok', shared: true, reason: 'quorum', category: 'ai', reporters: 2, threshold: 2 });
+    expect(xhsStore.shared.get(xhsReport!.authorId)).toBe('quorum:ai');
+
+    // 3. 原作者白名单硬保护
+    const authorReport = parseSocialCommentReport('xiaohongshu', {
+      contentId: '6b27935e0000000028023b4d',
+      authorId: '698956ea0000000019031999',
+      text: '感谢大家关注',
+      isAuthor: true,
+      category: 'ai',
+    });
+    const wlRes = await evaluateSocialCommentReview({
+      store: xhsStore,
+      report: authorReport!,
+      reporterId: 'install-C',
+      verdictKey: 'xhs-wl',
+      reviewWithLlm: async () => { throw new Error('原作者不应调用 LLM'); },
+    });
+    expect(wlRes).toEqual({ status: 'whitelisted', whitelistReason: 'video_owner', category: 'ai' });
   });
 
   it('真实 B 站 /x/v2/reply/detail 与 /x/relation/stat 接口返回可解析的等级、昵称与粉丝数', async () => {

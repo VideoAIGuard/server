@@ -7,17 +7,22 @@ import {
 import {
   evaluateDualChannelReview,
   evaluateOfficialAiAccountReport,
+  evaluateSocialCommentReview,
   fetchBilibiliSpaceAccountInfo,
   fetchVerifiedBilibiliComment,
   isLlmReviewConfigured,
   parseCommentReport,
   parseOfficialAiAccountReport,
+  parseSocialCommentReport,
+  parseSocialPlatform,
   parseStoredCommentCategory,
   reviewCommentWithFetch,
+  reviewSocialCommentWithFetch,
   sha256Hex,
   type CommentBlockCategory,
   type CommentReviewStore,
   type SharedCommentEntry,
+  type SocialCommentPlatform,
 } from '../../server/src/comment-review-core';
 
 export interface Env {
@@ -126,6 +131,84 @@ export async function listKvSharedAiCommentEntries(kv: KVNamespace): Promise<Sha
 /** 分页枚举 KV 中所有已发布的共享 AI 评论作者 UID。 */
 export async function listKvSharedAiCommentUids(kv: KVNamespace): Promise<string[]> {
   return (await listKvSharedAiCommentEntries(kv)).map(entry => entry.uid);
+}
+
+/** 按社交平台构造独立前缀的 KV 评论复核存储（与 B 站隔离）。 */
+export function createKvSocialCommentStore(kv: KVNamespace, platform: SocialCommentPlatform): CommentReviewStore {
+  const sharedPrefix = `social-comment-reviewed:${platform}:`;
+  const verdictPrefix = `social-comment-verdict:${platform}:`;
+  const reportersPrefix = `social-comment-reporters:${platform}:`;
+  return {
+    async isShared(authorId: string): Promise<boolean> {
+      return (await kv.get(sharedPrefix + authorId)) !== null;
+    },
+    async publishUid(authorId: string, source: string, category: CommentBlockCategory = 'ai'): Promise<void> {
+      await kv.put(sharedPrefix + authorId, source, { metadata: { category } });
+    },
+    async recordReporter(
+      authorId: string,
+      reporterId: string,
+      threshold: number,
+      category: CommentBlockCategory = 'ai',
+    ): Promise<{ reporters: number; published: boolean }> {
+      const key = reportersPrefix + authorId;
+      const raw = await kv.get(key);
+      let list: string[] = [];
+      if (raw) {
+        try {
+          const parsed = JSON.parse(raw);
+          if (Array.isArray(parsed)) list = parsed.filter((item): item is string => typeof item === 'string');
+        } catch {
+          list = [];
+        }
+      }
+      if (!list.includes(reporterId)) {
+        list.push(reporterId);
+        await kv.put(key, JSON.stringify(list));
+      }
+      const published = list.length >= threshold;
+      if (published && (await kv.get(sharedPrefix + authorId)) === null) {
+        await kv.put(sharedPrefix + authorId, `quorum:${category}`, { metadata: { category } });
+      }
+      return { reporters: list.length, published };
+    },
+    async readVerdict(key: string): Promise<boolean | undefined> {
+      const value = await kv.get(verdictPrefix + key);
+      return value === null ? undefined : value === '1';
+    },
+    async saveVerdict(
+      key: string,
+      authorId: string,
+      approved: boolean,
+      category: CommentBlockCategory = 'ai',
+    ): Promise<void> {
+      await kv.put(verdictPrefix + key, approved ? '1' : '0');
+      if (approved) {
+        await kv.put(sharedPrefix + authorId, `llm:${category}`, { metadata: { category } });
+      }
+    },
+  };
+}
+
+/** 分页枚举 KV 中指定社交平台已发布的共享屏蔽作者及分类。 */
+export async function listKvSharedSocialCommentEntries(
+  kv: KVNamespace,
+  platform: SocialCommentPlatform,
+): Promise<SharedCommentEntry[]> {
+  const prefix = `social-comment-reviewed:${platform}:`;
+  const entries: SharedCommentEntry[] = [];
+  let cursor: string | undefined;
+  do {
+    const page = await kv.list<{ category?: string }>({ prefix, cursor });
+    for (const item of page.keys) {
+      entries.push({
+        uid: item.name.slice(prefix.length),
+        category: parseStoredCommentCategory(item.metadata?.category),
+      });
+    }
+    cursor = page.list_complete ? undefined : page.cursor;
+  } while (cursor);
+  return entries;
 }
 
 /** 提取独立举报人标识：优先使用扩展安装 UUID，缺失时回退为请求 IP 哈希。 */
@@ -268,6 +351,86 @@ export default {
       } catch (error) {
         console.warn('官方 AI 账号复核失败', error instanceof Error ? error.message : '未知错误');
         return errorResponse('官方 AI 账号复核暂不可用', 502);
+      }
+    }
+
+    // GET / POST /api/ai-comment-blocklist/(douyin|xiaohongshu)
+    const socialMatch = url.pathname.match(/^\/api\/ai-comment-blocklist\/(douyin|xiaohongshu)$/);
+    if (socialMatch) {
+      const platform = parseSocialPlatform(socialMatch[1]);
+      if (!platform) return errorResponse('不支持的平台', 404);
+
+      if (request.method === 'GET') {
+        const entries = await listKvSharedSocialCommentEntries(env.VIDEO_AD_GUARD_KV, platform);
+        const authors = entries.map(entry => entry.uid);
+        return jsonResponse({
+          success: true,
+          data: {
+            platform,
+            authors,
+            uids: authors,
+            entries: entries.map(entry => ({ uid: entry.uid, authorId: entry.uid, category: entry.category })),
+          },
+        });
+      }
+
+      if (request.method === 'POST') {
+        let body: Record<string, unknown>;
+        try {
+          body = await request.json() as Record<string, unknown>;
+        } catch {
+          return errorResponse('请求体必须是 JSON', 400);
+        }
+        const report = parseSocialCommentReport(platform, body);
+        if (!report) return errorResponse('需要有效的作品编号、作者标识、评论原文与合法分类', 400);
+
+        const reporterId = await resolveReporterId(request);
+        const digest = await sha256Hex(report.text);
+        const verdictKey = `${report.category}:${report.contentId}:${report.commentId ?? 'none'}:${report.authorId}:${digest}`;
+        const modelConfig = {
+          baseUrl: env.MINIMAX_BASE_URL,
+          apiKey: env.MINIMAX_API_KEY,
+          model: env.MINIMAX_MODEL,
+          effort: env.COMMENT_REVIEW_EFFORT,
+        };
+        const llmEnabled = isLlmReviewConfigured(modelConfig);
+
+        try {
+          const result = await evaluateSocialCommentReview({
+            store: createKvSocialCommentStore(env.VIDEO_AD_GUARD_KV, platform),
+            report,
+            reporterId,
+            verdictKey,
+            reviewWithLlm: llmEnabled
+              ? (item) => reviewSocialCommentWithFetch(item, modelConfig)
+              : undefined,
+          });
+          if (result.status === 'whitelisted') {
+            return jsonResponse({
+              success: true,
+              data: {
+                shared: false,
+                reason: 'whitelisted',
+                whitelistReason: result.whitelistReason,
+                category: result.category,
+              },
+            });
+          }
+          if (result.status === 'unverified') return errorResponse('评论信息无效', 422);
+          return jsonResponse({
+            success: true,
+            data: {
+              shared: result.shared,
+              reason: result.reason,
+              category: result.category,
+              reporters: result.reporters,
+              threshold: result.threshold,
+            },
+          });
+        } catch (error) {
+          console.warn(`社交平台(${platform})评论复核失败`, error instanceof Error ? error.message : '未知错误');
+          return errorResponse('评论复核暂不可用', 502);
+        }
       }
     }
 

@@ -3,12 +3,15 @@ import Anthropic from '@anthropic-ai/sdk';
 import {
   SYSTEM_PROMPT,
   buildReviewPayload,
+  buildSocialReviewPayload,
+  getSocialSystemPromptForCategory,
   getSystemPromptForCategory,
   isLlmReviewConfigured,
   parseReviewVerdict,
   validateModelConfig,
   type CommentBlockCategory,
   type CommentReviewModelConfig,
+  type SocialCommentReport,
   type VerifiedComment,
 } from './comment-review-core';
 
@@ -33,10 +36,7 @@ export function getEnvReviewModelConfig(): CommentReviewModelConfig {
   };
 }
 
-export async function reviewComment(
-  comment: VerifiedComment,
-  category: CommentBlockCategory = 'ai',
-): Promise<boolean> {
+async function invokeAnthropicReview(systemPrompt: string, userContent: string): Promise<boolean> {
   const { baseUrl, apiKey, model, effort } = validateModelConfig(getEnvReviewModelConfig());
   const client = new Anthropic({
     apiKey,
@@ -47,8 +47,8 @@ export async function reviewComment(
   const params: Record<string, unknown> = {
     model,
     max_tokens: 4096,
-    system: getSystemPromptForCategory(category),
-    messages: [{ role: 'user', content: buildReviewPayload(comment, category) }],
+    system: systemPrompt,
+    messages: [{ role: 'user', content: userContent }],
   };
   if (effort) {
     params.thinking = { type: 'adaptive' };
@@ -61,4 +61,21 @@ export async function reviewComment(
   if (response.stop_reason !== 'end_turn') throw new Error('评论复核模型未完成判定');
   const content = response.content.filter(block => block.type === 'text').map(block => block.text).join('').trim();
   return parseReviewVerdict(content);
+}
+
+export async function reviewComment(
+  comment: VerifiedComment,
+  category: CommentBlockCategory = 'ai',
+): Promise<boolean> {
+  return invokeAnthropicReview(
+    getSystemPromptForCategory(category),
+    buildReviewPayload(comment, category),
+  );
+}
+
+export async function reviewSocialComment(report: SocialCommentReport): Promise<boolean> {
+  return invokeAnthropicReview(
+    getSocialSystemPromptForCategory(report.category),
+    buildSocialReviewPayload(report),
+  );
 }

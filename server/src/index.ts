@@ -14,9 +14,10 @@
  */
 
 import express from 'express';
-import { AI_SCRIPT_KV_PREFIX, kvGet, kvPut, initDb, listSharedAiCommentEntries } from './db';
+import { AI_SCRIPT_KV_PREFIX, kvGet, kvPut, initDb, listSharedAiCommentEntries, listSharedSocialCommentEntries } from './db';
 import { apiError, enrollment, protectedApi } from './api-access';
-import { postCommentReview, postOfficialAiAccountReview } from './comment-review';
+import { postCommentReview, postOfficialAiAccountReview, postSocialCommentReview } from './comment-review';
+import { parseSocialPlatform } from './comment-review-core';
 import { maybeCleanupRateLimit, checkRateLimit, RATE_LIMITS } from './rateLimit';
 import { AI_SCRIPT_LABEL_PREFIX, isValidCid, mergePartCache, PartCache, readLabelCache, selectVideoRecord } from './part-cache';
 import {
@@ -211,6 +212,37 @@ app.post('/api/ai-comment-blocklist/official', async (req, res) => {
     return errorResponse(res, '请求过于频繁', 429);
   }
   await postOfficialAiAccountReview(req, res);
+});
+
+// 抖音 / 小红书独立共享评论名单读取与双通道提交
+app.get(['/api/ai-comment-blocklist/douyin', '/api/ai-comment-blocklist/xiaohongshu'], (req, res) => {
+  maybeCleanupRateLimit();
+  const platform = parseSocialPlatform(req.path.split('/').pop());
+  if (!platform) return errorResponse(res, '不支持的平台', 404);
+  if (!checkRateLimit(`ai-comment:social:get:${platform}:${req.ip}`, RATE_LIMITS.getAiCommentBlocklist)) {
+    return errorResponse(res, '请求过于频繁', 429);
+  }
+  const entries = listSharedSocialCommentEntries(platform);
+  const authors = entries.map(entry => entry.uid);
+  res.json({
+    success: true,
+    data: {
+      platform,
+      authors,
+      uids: authors,
+      entries: entries.map(entry => ({ uid: entry.uid, authorId: entry.uid, category: entry.category })),
+    },
+  });
+});
+
+app.post(['/api/ai-comment-blocklist/douyin', '/api/ai-comment-blocklist/xiaohongshu'], async (req, res) => {
+  maybeCleanupRateLimit();
+  const platform = parseSocialPlatform(req.path.split('/').pop());
+  if (!platform) return errorResponse(res, '不支持的平台', 404);
+  if (!checkRateLimit(`ai-comment:social:save:${platform}:${req.ip}`, RATE_LIMITS.saveAiCommentBlocklist)) {
+    return errorResponse(res, '请求过于频繁', 429);
+  }
+  await postSocialCommentReview(platform, req, res);
 });
 
 // POST /api/batch：批量查询广告与 AI 感评分（首页卡片标注用）
