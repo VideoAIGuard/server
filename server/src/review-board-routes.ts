@@ -284,6 +284,31 @@ export function createReviewBoardRouter(): Router {
     });
   });
 
+  router.post('/admin/api/accounts/dismiss', requireAdminAuth, jsonBody, (req, res) => {
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const platform = parseProfilePlatform(body.platform);
+    const authorId = platform ? parseAuthorIdForPlatform(platform, body.authorId) : null;
+    if (!platform || !authorId) {
+      res.status(400).json({ success: false, error: '需要合法的平台（bilibili/douyin/xiaohongshu）与账号 ID' });
+      return;
+    }
+    const note = typeof body.note === 'string' ? body.note.trim().slice(0, 120) : undefined;
+    const category: CommentBlockCategory = parseCommentCategory(body.category) ?? 'ai';
+    manualRemoveSharedComment(platform, authorId);
+    recordManualReviewAction({ platform, authorId, action: 'dismiss', category, note });
+    pushOpsLog('info', 'admin:manual', `人工排除待审核账号 ${platform}:${authorId}`);
+    res.json({
+      success: true,
+      data: {
+        platform,
+        authorId,
+        dismissed: true,
+        shared: false,
+        snapshot: buildReviewBoardSnapshot(200),
+      },
+    });
+  });
+
   // 运维状态监控与大模型实测探活
   router.get('/admin/api/ops', requireAdminAuth, (_req, res) => {
     res.setHeader('Cache-Control', 'no-store');

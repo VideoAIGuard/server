@@ -20,6 +20,7 @@ const SHARED_FORMATTERS_JS = `
     llm_reviewing: { text: '大模型复核中', cls: 'badge-running' },
     approved_shared: { text: '已入共享池', cls: 'badge-ok' },
     manual_removed: { text: '已人工移出', cls: 'badge-muted' },
+    manual_dismissed: { text: '已人工排除', cls: 'badge-muted' },
     quorum_pending: { text: '待第 2 位独立用户', cls: 'badge-pending' },
     whitelisted: { text: '白名单放行', cls: 'badge-muted' },
     unverified: { text: '核验未通过', cls: 'badge-fail' },
@@ -37,6 +38,7 @@ const SHARED_FORMATTERS_JS = `
     if (head === 'bili_official') return 'B 站官方 AI 标识';
     if (head === 'manual') return '人工审核入池';
     if (head === 'manual_removed') return '已人工移出';
+    if (head === 'manual_dismissed') return '已人工排除';
     if (head === 'already_shared') return '此前已在共享池';
     if (head === 'quorum_pending') return '待第 2 位独立用户';
     if (head === 'whitelisted') return '命中白名单';
@@ -919,10 +921,18 @@ export function renderAdminBoardHtml(): string {
         const opts = [['ai','AI 账号/评论'],['ad','广告账号'],['scam','诈骗引流']].map(([v, l]) =>
           '<option value="' + v + '"' + (v === cat ? ' selected' : '') + '>' + l + '</option>'
         ).join('');
+        const isPending = Boolean(live && ((live.reporters || 0) > 0 || live.latestStage === 'quorum_pending'));
+        const statusText = isPending
+          ? ('待第 2 人（' + (live.reporters || 0) + ' / ' + (live.threshold || 2) + '）')
+          : (live?.latestStage === 'manual_dismissed' ? '已排除' : '未入池');
+        const dismissBtn = isPending
+          ? '<button class="btn btn-danger btn-sm" type="button" data-manual-action="dismiss" data-platform="' + esc(platform) + '" data-author-id="' + esc(authorId) + '" data-category="' + esc(cat) + '" data-name="' + esc(name) + '">直接排除</button>'
+          : '';
         return '<div class="card-actions">'
-          + '<div class="card-actions-left">未入池</div>'
+          + '<div class="card-actions-left">' + statusText + '</div>'
           + '<div class="card-actions-right"><select class="manual-cat-select">' + opts + '</select>'
-          + '<button class="btn btn-primary btn-sm" type="button" data-manual-action="approve" data-platform="' + esc(platform) + '" data-author-id="' + esc(authorId) + '" data-name="' + esc(name) + '">人工确认入池</button></div>'
+          + '<button class="btn btn-primary btn-sm" type="button" data-manual-action="approve" data-platform="' + esc(platform) + '" data-author-id="' + esc(authorId) + '" data-name="' + esc(name) + '">人工确认入池</button>'
+          + dismissBtn + '</div>'
         + '</div>';
       }
 
@@ -930,11 +940,12 @@ export function renderAdminBoardHtml(): string {
         const st = record.stage;
         if (record.entryType === 'manual') {
           const ok = st === 'approved_shared';
+          const dismissed = st === 'manual_dismissed';
           return [
-            { name: '1. 人工操作', cls: 'done', desc: ok ? '管理员确认入池' : '管理员移出共享池' },
+            { name: '1. 人工操作', cls: 'done', desc: ok ? '管理员确认入池' : dismissed ? '管理员直接排除' : '管理员移出共享池' },
             { name: '2. 白名单 / 人数', cls: 'skip', desc: ok ? '人工覆盖生效' : '已清空累计人数' },
             { name: '3. 大模型复核', cls: 'skip', desc: '人工裁定免模型' },
-            { name: '4. 最终结论', cls: ok ? 'done' : 'warn', desc: ok ? '已立即加入共享池' : '已从共享池移除' },
+            { name: '4. 最终结论', cls: ok ? 'done' : 'warn', desc: ok ? '已立即加入共享池' : dismissed ? '已直接排除' : '已从共享池移除' },
           ];
         }
         const done = record.status === 'completed';
@@ -1405,19 +1416,31 @@ export function renderAdminBoardHtml(): string {
 
         if (action === 'remove') {
           if (!window.confirm('确认将 ' + (PLATFORM_LABEL[platform] || platform) + ' 账号「' + name + '」（' + authorId + '）移出共享屏蔽池并清空累计举报计数？')) return;
+        } else if (action === 'dismiss') {
+          if (!window.confirm('确认直接排除 ' + (PLATFORM_LABEL[platform] || platform) + ' 账号「' + name + '」（' + authorId + '）并清空待审核举报计数？')) return;
         }
         const orig = btn.textContent;
         btn.disabled = true;
         btn.textContent = '处理中…';
         try {
-          const endpoint = action === 'approve' ? '/reviews/admin/api/accounts/approve' : '/reviews/admin/api/accounts/remove';
+          const endpoint = action === 'approve'
+            ? '/reviews/admin/api/accounts/approve'
+            : action === 'dismiss'
+              ? '/reviews/admin/api/accounts/dismiss'
+              : '/reviews/admin/api/accounts/remove';
           const data = await apiFetch(endpoint, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ platform, authorId, category }),
           });
           if (data.snapshot) { state.snapshot = data.snapshot; renderReviewsAndAnalytics(); }
-          showToast(action === 'approve' ? ('已人工确认入池：' + compactId(name, 20)) : ('已移出共享池：' + compactId(name, 20)));
+          showToast(
+            action === 'approve'
+              ? ('已人工确认入池：' + compactId(name, 20))
+              : action === 'dismiss'
+                ? ('已直接排除：' + compactId(name, 20))
+                : ('已移出共享池：' + compactId(name, 20)),
+          );
         } catch (err) {
           btn.disabled = false;
           btn.textContent = orig;

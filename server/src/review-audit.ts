@@ -34,6 +34,7 @@ export type ReviewAuditStage =
   | 'llm_reviewing'
   | 'approved_shared'
   | 'manual_removed'
+  | 'manual_dismissed'
   | 'quorum_pending'
   | 'whitelisted'
   | 'unverified'
@@ -397,7 +398,7 @@ export function updateReviewAudit(
 export function recordManualReviewAction(input: {
   platform: ProfileReviewPlatform;
   authorId: string;
-  action: 'approve' | 'remove';
+  action: 'approve' | 'remove' | 'dismiss';
   category: CommentBlockCategory;
   note?: string;
 }): ReviewAuditRecord {
@@ -410,11 +411,21 @@ export function recordManualReviewAction(input: {
     (item) => item.platform === input.platform && item.authorId === input.authorId,
   );
   const categoryLabel = input.category === 'ad' ? '广告账号' : input.category === 'scam' ? '诈骗引流' : 'AI 账号/评论';
-  const stage: ReviewAuditStage = input.action === 'approve' ? 'approved_shared' : 'manual_removed';
-  const label = input.action === 'approve' ? '人工确认 · 立即加入共享池' : '人工移出 · 已从共享池移除';
+  const stage: ReviewAuditStage = input.action === 'approve'
+    ? 'approved_shared'
+    : input.action === 'dismiss'
+      ? 'manual_dismissed'
+      : 'manual_removed';
+  const label = input.action === 'approve'
+    ? '人工确认 · 立即加入共享池'
+    : input.action === 'dismiss'
+      ? '人工排除 · 已清空待审核计数'
+      : '人工移出 · 已从共享池移除';
   const detailBase = input.action === 'approve'
     ? `管理员人工确认为「${categoryLabel}」并立即入池`
-    : '管理员已将该账号移出共享屏蔽池并清空累计举报计数';
+    : input.action === 'dismiss'
+      ? '管理员已直接排除该待审核账号并清空累计举报计数'
+      : '管理员已将该账号移出共享屏蔽池并清空累计举报计数';
   const detail = input.note?.trim() ? `${detailBase}（备注：${input.note.trim().slice(0, 120)}）` : detailBase;
 
   const record: ReviewAuditRecord = {
@@ -429,7 +440,7 @@ export function recordManualReviewAction(input: {
     stage,
     status: 'completed',
     shared: input.action === 'approve',
-    reason: input.action === 'approve' ? 'manual' : 'manual_removed',
+    reason: input.action === 'approve' ? 'manual' : input.action === 'dismiss' ? 'manual_dismissed' : 'manual_removed',
     threshold: getEffectiveQuorumThreshold(),
     llm: {
       enabled: llmEnabled,

@@ -177,6 +177,19 @@ describe('公开看板 (/reviews) 与 Admin 运维后台 (/reviews/admin)', () =
     const dyAcc = afterRemove.accounts.find((a) => a.key === 'douyin:MS4wLjABAAAA_manual_test_001');
     expect(dyAcc?.shared).toBe(false);
     expect(afterRemove.records[0].stage).toBe('manual_removed');
+
+    // 管理员直接排除「待第 2 人」等待中的账号，立即清空累计举报计数
+    recordCommentReporter('990099', 'reporter-malicious-1', 2, 'ai');
+    const dismissRes = await agent
+      .post('/reviews/admin/api/accounts/dismiss')
+      .send({ platform: 'bilibili', authorId: '990099', category: 'ai' });
+    expect(dismissRes.status).toBe(200);
+    expect(dismissRes.body.data.dismissed).toBe(true);
+    expect(dismissRes.body.data.shared).toBe(false);
+    const afterDismiss = buildReviewBoardSnapshot(50);
+    const dismissedAcc = afterDismiss.accounts.find((a) => a.key === 'bilibili:990099');
+    expect(dismissedAcc?.reporters).toBe(0);
+    expect(afterDismiss.records[0].stage).toBe('manual_dismissed');
   });
 
   it('三层环境变量系统按 override > env > default 生效，支持热更新、清除覆写、脱敏与只读保护', async () => {
