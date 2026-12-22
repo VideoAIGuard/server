@@ -288,7 +288,8 @@ export const SHARED_BOARD_CSS = `
   }
   .chart-legend-group { display: flex; flex-wrap: wrap; gap: 16px; }
   .legend-item { display: inline-flex; align-items: center; gap: 6px; font-weight: 500; }
-  .legend-swatch { width: 10px; height: 10px; border-radius: 3px; display: inline-block; }
+  .legend-line { width: 16px; height: 2.5px; border-radius: 2px; display: inline-block; }
+  .legend-line-dashed { width: 16px; height: 0; border-top: 2px dashed #16a34a; display: inline-block; }
 
   .donut-layout {
     display: grid;
@@ -329,7 +330,7 @@ export const SHARED_BOARD_CSS = `
     background: var(--surface);
     border: 1px solid var(--border);
     border-radius: var(--radius);
-    padding: 11px 14px;
+    padding: 10px 14px;
     margin-bottom: 14px;
     display: flex;
     flex-wrap: wrap;
@@ -343,17 +344,17 @@ export const SHARED_BOARD_CSS = `
     align-items: center;
     background: var(--bg);
     padding: 3px;
-    border-radius: 9px;
+    border-radius: 8px;
     border: 1px solid var(--border);
     gap: 2px;
-    height: 36px;
+    height: 32px;
   }
   .tab {
     border: 0;
     background: transparent;
-    height: 28px;
-    padding: 0 13px;
-    border-radius: 6px;
+    height: 24px;
+    padding: 0 12px;
+    border-radius: 5px;
     font-size: 13px;
     font-weight: 600;
     color: var(--text-secondary);
@@ -366,24 +367,26 @@ export const SHARED_BOARD_CSS = `
     color: var(--pink-text);
     box-shadow: 0 1px 3px rgba(15, 23, 42, 0.08);
   }
-  .filters { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-  .filters select, .filters input, .input {
-    height: 36px;
-    padding: 0 11px;
+  .filters { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+  select, .filters input, .input {
+    height: 32px;
+    padding: 0 10px;
     border: 1px solid var(--border);
-    border-radius: var(--radius-sm);
+    border-radius: 8px;
     background-color: var(--surface);
     color: var(--text);
     font-size: 13px;
     outline: none;
     transition: border-color 0.15s ease, box-shadow 0.15s ease;
   }
-  .filters select, select.input, select.manual-cat-select {
+  select {
     cursor: pointer;
-    padding: 0 12px;
+    width: auto;
+    flex: 0 0 auto;
+    line-height: 30px;
   }
-  .filters input { min-width: 210px; }
-  .filters select:focus, .filters input:focus, .input:focus {
+  .filters input { min-width: 190px; }
+  select:focus, .filters input:focus, .input:focus {
     border-color: var(--pink);
     box-shadow: 0 0 0 3px var(--pink-soft);
   }

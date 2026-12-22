@@ -171,13 +171,12 @@ export function renderPublicBoardHtml(): string {
         <div class="brand-logo">AI</div>
         <div>
           <h1>VideoAIGuard 共享审核实时数据看板</h1>
-          <div class="brand-sub" id="subStatus">公开只读展示 · 实时呈现三平台 AI 评论 / 广告号 / 诈骗引流共享治理数据</div>
+          <div class="brand-sub" id="subStatus">加载中…</div>
         </div>
       </div>
       <div class="top-actions">
-        <span class="pill" id="connPill"><span class="pulse-dot"></span><span id="connText">正在连接…</span></span>
-        <button class="btn" id="refreshBtn" type="button">刷新数据</button>
-        <a class="btn" href="/reviews/admin">管理员后台 →</a>
+        <span class="pill" id="connPill"><span class="pulse-dot"></span><span id="connText">连接中…</span></span>
+        <button class="btn" id="refreshBtn" type="button">刷新</button>
       </div>
     </div>
 
@@ -186,10 +185,7 @@ export function renderPublicBoardHtml(): string {
     <div class="charts-grid">
       <div class="panel">
         <div class="panel-header">
-          <div>
-            <h2 class="panel-title">实时审核与入池趋势曲线</h2>
-            <div class="panel-sub">移动鼠标至曲线任意时段，可查看本地时间下的提交、入池与待仲裁明细</div>
-          </div>
+          <h2 class="panel-title">审核趋势</h2>
           <div class="seg-control">
             <button class="seg-btn active" data-range="hour" type="button">近 24 小时</button>
             <button class="seg-btn" data-range="day" type="button">近 14 天</button>
@@ -198,8 +194,8 @@ export function renderPublicBoardHtml(): string {
         <div class="chart-wrap" id="trendChart"></div>
         <div class="chart-legend">
           <div class="chart-legend-group">
-            <span class="legend-item"><span class="legend-swatch" style="background:#ff6699"></span>提交审核量（实线）</span>
-            <span class="legend-item"><span class="legend-swatch" style="background:#16a34a"></span>通过入池量（虚线）</span>
+            <span class="legend-item"><span class="legend-line" style="background:#ff6699"></span>提交</span>
+            <span class="legend-item"><span class="legend-line-dashed"></span>入池</span>
           </div>
           <span class="meta-time" id="trendTotalHint"></span>
         </div>
@@ -207,17 +203,14 @@ export function renderPublicBoardHtml(): string {
 
       <div class="panel">
         <div class="panel-header">
-          <div>
-            <h2 class="panel-title">共享屏蔽池分布</h2>
-            <div class="panel-sub">分类构成与入池通道来源</div>
-          </div>
+          <h2 class="panel-title">共享池分布</h2>
         </div>
         <div class="donut-layout">
           <div id="donutChart"></div>
           <div id="donutLegend" class="metric-bars"></div>
         </div>
         <div class="section-divider">
-          <span>入池通道来源</span>
+          <span>入池通道</span>
           <span id="channelTotalTag"></span>
         </div>
         <div class="metric-bars" id="channelBars"></div>
@@ -288,13 +281,13 @@ export function renderPublicBoardHtml(): string {
         if (!state.snapshot) return;
         const { summary, analytics, accounts, records } = state.snapshot;
         const st = summary.sharedTotals;
-        el('subStatus').textContent = '公开只读展示 · 大模型引擎：' + (summary.llmActive ? '运行中' : '双人仲裁模式') + ' · 最近同步 ' + formatTime(summary.serverTime);
+        el('subStatus').textContent = (summary.llmActive ? '大模型运行中' : '双人仲裁模式') + ' · ' + formatTime(summary.serverTime);
 
         el('statsGrid').innerHTML = [
-          '<div class="stat-card"><div class="stat-label">共享屏蔽池总账号数</div><div class="stat-value" style="color:var(--green)">' + st.total + '</div><div class="stat-sub">全网扩展客户端自动同步生效</div></div>',
-          '<div class="stat-card"><div class="stat-label">覆盖平台分布</div><div class="stat-value"><span>' + st.bilibili + '</span><span class="stat-slash">/</span><span>' + st.douyin + '</span><span class="stat-slash">/</span><span>' + st.xiaohongshu + '</span></div><div class="stat-sub">B 站 ' + st.bilibili + ' · 抖音 ' + st.douyin + ' · 小红书 ' + st.xiaohongshu + '</div></div>',
-          '<div class="stat-card"><div class="stat-label">等待第 2 人仲裁</div><div class="stat-value" style="color:var(--amber-bright)">' + summary.pendingQuorumAccounts + '</div><div class="stat-sub">已累计 1 位独立用户举报</div></div>',
-          '<div class="stat-card ' + (summary.inProgressCount > 0 ? 'active-highlight' : '') + '"><div class="stat-label">当前实时审核中</div><div class="stat-value" style="color:' + (summary.inProgressCount > 0 ? 'var(--pink-text)' : 'var(--text)') + '">' + summary.inProgressCount + '</div><div class="stat-sub">大模型平均耗时 ' + formatDuration(analytics.llmStats.avgLatencyMs) + '</div></div>',
+          '<div class="stat-card"><div class="stat-label">共享屏蔽池</div><div class="stat-value" style="color:var(--green)">' + st.total + '</div><div class="stat-sub">AI ' + st.byCategory.ai + ' · 广告 ' + st.byCategory.ad + ' · 诈骗 ' + st.byCategory.scam + '</div></div>',
+          '<div class="stat-card"><div class="stat-label">三平台分布</div><div class="stat-value"><span>' + st.bilibili + '</span><span class="stat-slash">/</span><span>' + st.douyin + '</span><span class="stat-slash">/</span><span>' + st.xiaohongshu + '</span></div><div class="stat-sub">B 站 ' + st.bilibili + ' · 抖音 ' + st.douyin + ' · 小红书 ' + st.xiaohongshu + '</div></div>',
+          '<div class="stat-card"><div class="stat-label">待第 2 人确认</div><div class="stat-value" style="color:var(--amber-bright)">' + summary.pendingQuorumAccounts + '</div><div class="stat-sub">当前 1 / 2 进度</div></div>',
+          '<div class="stat-card ' + (summary.inProgressCount > 0 ? 'active-highlight' : '') + '"><div class="stat-label">实时审核中</div><div class="stat-value" style="color:' + (summary.inProgressCount > 0 ? 'var(--pink-text)' : 'var(--text)') + '">' + summary.inProgressCount + '</div><div class="stat-sub">平均耗时 ' + formatDuration(analytics.llmStats.avgLatencyMs) + '</div></div>',
         ].join('');
 
         const buckets = state.range === 'day' ? analytics.daily14 : analytics.hourly24;
@@ -325,7 +318,7 @@ export function renderPublicBoardHtml(): string {
             return true;
           });
           if (!allRows.length) {
-            el('mainContent').innerHTML = '<div class="empty-state">当前筛选条件下暂无账号数据。</div>';
+            el('mainContent').innerHTML = '<div class="empty-state">暂无数据</div>';
             return;
           }
           const totalPages = Math.max(1, Math.ceil(allRows.length / PAGE_SIZE));
@@ -376,7 +369,7 @@ export function renderPublicBoardHtml(): string {
             return true;
           });
           if (!items.length) {
-            el('mainContent').innerHTML = '<div class="empty-state">暂无近期实时审核动态。有新提交进来时会自动推送显示。</div>';
+            el('mainContent').innerHTML = '<div class="empty-state">暂无审核动态</div>';
             return;
           }
           el('mainContent').innerHTML = '<div class="list">' + items.map((r) => {
@@ -577,11 +570,10 @@ export function renderAdminBoardHtml(): string {
       border-top: 1px solid var(--border);
     }
     .card-actions-left { font-size: 12.5px; color: var(--text-secondary); }
-    .card-actions-right { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .card-actions-right { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
     .manual-cat-select {
-      height: 30px; padding: 0 10px;
-      border: 1px solid var(--border); border-radius: 7px;
-      background-color: var(--surface); color: var(--text); font-size: 12px;
+      height: 30px;
+      font-size: 12px;
     }
     details.timeline-box { border-top: 1px dashed var(--border); padding-top: 8px; font-size: 12px; }
     details.timeline-box summary { cursor: pointer; color: var(--text-secondary); font-weight: 600; user-select: none; }
@@ -611,46 +603,46 @@ export function renderAdminBoardHtml(): string {
     .log-error { color: #f87171; }
     .log-info { color: #93c5fd; }
 
-    .layer-banner {
-      display: grid;
-      grid-template-columns: repeat(3, minmax(0, 1fr));
-      gap: 10px;
-      margin-bottom: 16px;
-    }
-    @media (max-width: 780px) { .layer-banner { grid-template-columns: 1fr; } }
-    .layer-pill-card {
+    .layer-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+      margin-bottom: 14px;
+      padding: 10px 14px;
       background: var(--surface);
       border: 1px solid var(--border);
-      border-radius: 12px;
-      padding: 13px 15px;
+      border-radius: 10px;
+      font-size: 12.5px;
+      color: var(--text-secondary);
       box-shadow: var(--shadow);
     }
-    .config-group { margin-bottom: 18px; }
-    .config-group-title { font-size: 14px; font-weight: 700; margin: 0 0 10px; color: var(--text); }
+    .config-group { margin-bottom: 16px; }
+    .config-group-title { font-size: 13.5px; font-weight: 700; margin: 0 0 8px; color: var(--text); }
     .config-item {
       background: var(--surface);
       border: 1px solid var(--border);
-      border-radius: 12px;
-      padding: 14px 16px;
-      margin-bottom: 10px;
+      border-radius: 11px;
+      padding: 12px 15px;
+      margin-bottom: 8px;
       box-shadow: var(--shadow);
       display: grid;
-      grid-template-columns: minmax(260px, 1.25fr) minmax(280px, 1fr);
-      gap: 14px;
+      grid-template-columns: minmax(260px, 1.3fr) minmax(240px, 1fr);
+      gap: 12px;
       align-items: center;
     }
     @media (max-width: 860px) { .config-item { grid-template-columns: 1fr; } }
     .config-layers-line {
       display: flex; flex-wrap: wrap; gap: 12px;
-      margin-top: 6px; font-size: 12px; color: var(--text-muted);
+      margin-top: 5px; font-size: 12px; color: var(--text-muted);
     }
     .config-editor {
-      display: flex; flex-wrap: wrap; align-items: center; gap: 8px; justify-content: flex-end;
+      display: flex; flex-wrap: wrap; align-items: center; gap: 6px; justify-content: flex-end;
     }
-    .config-editor input, .config-editor select {
-      flex: 1 1 180px;
-      min-width: 160px;
-      height: 34px;
+    .config-editor input {
+      flex: 1 1 170px;
+      min-width: 150px;
+      height: 32px;
       padding: 0 10px;
       border: 1px solid var(--border);
       border-radius: 8px;
@@ -659,9 +651,9 @@ export function renderAdminBoardHtml(): string {
       outline: none;
     }
     .config-editor select {
-      cursor: pointer;
+      min-width: 126px;
     }
-    .config-editor input:focus, .config-editor select:focus {
+    .config-editor input:focus {
       border-color: var(--pink);
       box-shadow: 0 0 0 3px var(--pink-soft);
     }
@@ -670,22 +662,19 @@ export function renderAdminBoardHtml(): string {
 <body>
   <div class="login-shell" id="loginShell">
     <div class="login-card">
-      <div class="brand">
+      <div class="brand" style="margin-bottom:18px;">
         <div class="brand-logo">AI</div>
         <div>
-          <strong style="font-size:15px;">VideoAIGuard Admin</strong>
-          <div class="brand-sub">HttpOnly 会话鉴权 · 密码来源于服务器 .env</div>
+          <strong style="font-size:17px;">VideoAIGuard Admin</strong>
         </div>
       </div>
-      <h1>管理员登录</h1>
-      <p>输入服务器 <code>.env</code> 中配置的管理员密码以进入审核管理、运维监控与多层环境变量配置中心。</p>
       <form id="loginForm">
-        <input id="passwordInput" type="password" placeholder="请输入管理员密码" autocomplete="current-password" required />
+        <input id="passwordInput" type="password" placeholder="管理员密码" autocomplete="current-password" required />
         <div class="login-err" id="loginErr"></div>
-        <button class="btn btn-primary" style="width:100%;height:40px;" type="submit" id="loginSubmitBtn">登录管理后台</button>
+        <button class="btn btn-primary" style="width:100%;height:38px;" type="submit" id="loginSubmitBtn">登录</button>
       </form>
       <div style="margin-top:14px;text-align:center;font-size:12.5px;">
-        <a href="/reviews">← 返回公开只读数据看板</a>
+        <a href="/reviews">返回公开看板</a>
       </div>
     </div>
   </div>
@@ -695,44 +684,44 @@ export function renderAdminBoardHtml(): string {
       <div class="brand">
         <div class="brand-logo">AI</div>
         <div>
-          <h1>VideoAIGuard Admin 控制台</h1>
-          <div class="brand-sub" id="adminSubStatus">已认证管理员会话 · 正在同步状态…</div>
+          <h1>VideoAIGuard Admin</h1>
+          <div class="brand-sub" id="adminSubStatus">同步中…</div>
         </div>
       </div>
       <div class="top-actions">
-        <span class="pill" id="connPill"><span class="pulse-dot"></span><span id="connText">未连接</span></span>
-        <a class="btn" href="/reviews" target="_blank" rel="noopener noreferrer">查看公开版 ↗</a>
-        <button class="btn" id="refreshBtn" type="button">立即刷新</button>
-        <button class="btn btn-danger" id="logoutBtn" type="button">退出登录</button>
+        <span class="pill" id="connPill"><span class="pulse-dot"></span><span id="connText">连接中</span></span>
+        <a class="btn" href="/reviews" target="_blank" rel="noopener noreferrer">公开版 ↗</a>
+        <button class="btn" id="refreshBtn" type="button">刷新</button>
+        <button class="btn btn-danger" id="logoutBtn" type="button">退出</button>
       </div>
     </div>
 
     <div class="stats-grid" id="statsGrid"></div>
 
     <div class="nav-tabs">
-      <button class="nav-tab active" data-view="reviews" type="button">审核与人工操作</button>
-      <button class="nav-tab" data-view="analytics" type="button">数据趋势曲线</button>
-      <button class="nav-tab" data-view="ops" type="button">后端运维监控</button>
-      <button class="nav-tab" data-view="config" type="button">多层环境变量配置</button>
+      <button class="nav-tab active" data-view="reviews" type="button">审核管理</button>
+      <button class="nav-tab" data-view="analytics" type="button">趋势分析</button>
+      <button class="nav-tab" data-view="ops" type="button">运维监控</button>
+      <button class="nav-tab" data-view="config" type="button">环境配置</button>
     </div>
 
-    <!-- View 1: 审核与人工操作 -->
+    <!-- View 1: 审核管理 -->
     <section class="view-section active" id="view-reviews">
       <form class="quick-add" id="quickAddForm">
-        <span class="quick-add-title">手动直接入池</span>
-        <select class="input" id="qaPlatform">
+        <span class="quick-add-title">手动入池</span>
+        <select id="qaPlatform">
           <option value="bilibili">B 站</option>
           <option value="douyin">抖音</option>
           <option value="xiaohongshu">小红书</option>
         </select>
-        <input class="input" id="qaAuthorId" type="text" placeholder="输入 UID / sec_uid / 小红书 ID" required style="min-width:220px;" />
-        <select class="input" id="qaCategory">
+        <input class="input" id="qaAuthorId" type="text" placeholder="UID / sec_uid / 小红书 ID" required style="min-width:210px;" />
+        <select id="qaCategory">
           <option value="ai">AI 账号/评论</option>
           <option value="ad">广告账号</option>
           <option value="scam">诈骗引流</option>
         </select>
-        <input class="input" id="qaNote" type="text" placeholder="可选备注（如：巡检发现）" style="min-width:160px;" />
-        <button class="btn btn-primary" type="submit">立即入池</button>
+        <input class="input" id="qaNote" type="text" placeholder="备注（可选）" style="min-width:140px;" />
+        <button class="btn btn-primary btn-sm" style="height:32px;padding:0 14px;" type="submit">入池</button>
       </form>
 
       <div class="toolbar">
@@ -777,15 +766,12 @@ export function renderAdminBoardHtml(): string {
       </div>
     </section>
 
-    <!-- View 2: 数据趋势曲线 -->
+    <!-- View 2: 趋势分析 -->
     <section class="view-section" id="view-analytics">
       <div class="charts-grid">
         <div class="panel">
           <div class="panel-header">
-            <div>
-              <h2 class="panel-title">提交与入池趋势曲线</h2>
-              <div class="panel-sub">移动鼠标查看本地时间下的提交、入池与待仲裁明细</div>
-            </div>
+            <h2 class="panel-title">审核趋势</h2>
             <div class="seg-control">
               <button class="seg-btn active" data-range="hour" type="button">近 24 小时</button>
               <button class="seg-btn" data-range="day" type="button">近 14 天</button>
@@ -794,25 +780,22 @@ export function renderAdminBoardHtml(): string {
           <div class="chart-wrap" id="adminTrendChart"></div>
           <div class="chart-legend">
             <div class="chart-legend-group">
-              <span class="legend-item"><span class="legend-swatch" style="background:#ff6699"></span>提交审核量（实线）</span>
-              <span class="legend-item"><span class="legend-swatch" style="background:#16a34a"></span>通过入池量（虚线）</span>
+              <span class="legend-item"><span class="legend-line" style="background:#ff6699"></span>提交</span>
+              <span class="legend-item"><span class="legend-line-dashed"></span>入池</span>
             </div>
             <span class="meta-time" id="adminTrendHint"></span>
           </div>
         </div>
         <div class="panel">
           <div class="panel-header">
-            <div>
-              <h2 class="panel-title">分类与入池通道构成</h2>
-              <div class="panel-sub">共享池全量账号统计</div>
-            </div>
+            <h2 class="panel-title">共享池分布</h2>
           </div>
           <div class="donut-layout">
             <div id="adminDonutChart"></div>
             <div id="adminDonutLegend" class="metric-bars"></div>
           </div>
           <div class="section-divider">
-            <span>入池通道来源</span>
+            <span>入池通道</span>
             <span id="adminChannelTotalTag"></span>
           </div>
           <div class="metric-bars" id="adminChannelBars"></div>
@@ -821,47 +804,37 @@ export function renderAdminBoardHtml(): string {
       <div class="stats-grid" id="analyticsExtraGrid" style="grid-template-columns:repeat(3,minmax(0,1fr));"></div>
     </section>
 
-    <!-- View 3: 后端运维监控 -->
+    <!-- View 3: 运维监控 -->
     <section class="view-section" id="view-ops">
       <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:14px;">
-        <div style="font-size:13px;color:var(--text-secondary);" id="opsUpdatedText">点击刷新或主动探测大模型接口连通性</div>
+        <div style="font-size:13px;color:var(--text-secondary);" id="opsUpdatedText">—</div>
         <div style="display:flex;gap:8px;flex-wrap:wrap;">
-          <button class="btn" id="opsRefreshBtn" type="button">刷新运维指标</button>
-          <button class="btn btn-primary" id="opsTestLlmBtn" type="button">一键实测大模型连通性</button>
+          <button class="btn" id="opsRefreshBtn" type="button">刷新</button>
+          <button class="btn btn-primary" id="opsTestLlmBtn" type="button">测试模型连通</button>
         </div>
       </div>
       <div id="llmPingBanner" style="display:none;margin-bottom:14px;"></div>
       <div class="ops-grid" id="opsCards"></div>
       <div class="panel">
         <div class="panel-header">
-          <h2 class="panel-title">最近服务运维与审核事件日志（脱敏）</h2>
-          <span class="panel-sub">仅保留内存最近 80 条关键事件</span>
+          <h2 class="panel-title">事件日志</h2>
         </div>
         <div class="log-box" id="opsLogs">暂无日志</div>
       </div>
     </section>
 
-    <!-- View 4: 多层环境变量配置中心 -->
+    <!-- View 4: 环境配置 -->
     <section class="view-section" id="view-config">
-      <div class="layer-banner">
-        <div class="layer-pill-card" style="border-color:rgba(124,58,237,0.32);">
-          <span class="badge badge-override">Layer 3 · 最高优先级</span>
-          <div style="font-weight:700;margin-top:6px;">LMDB 运行时热覆写</div>
-          <div class="kv-line">在此页面保存后立即生效、免重启，并持久化在 LMDB 中。</div>
-        </div>
-        <div class="layer-pill-card" style="border-color:rgba(0,174,236,0.32);">
-          <span class="badge badge-env">Layer 2 · 中间优先级</span>
-          <div style="font-weight:700;margin-top:6px;">服务器 .env 环境变量</div>
-          <div class="kv-line">位于 <code>server/.env</code>，清除覆写后自动回退到此层。</div>
-        </div>
-        <div class="layer-pill-card">
-          <span class="badge badge-muted">Layer 1 · 基础兜底</span>
-          <div style="font-weight:700;margin-top:6px;">代码内置默认值</div>
-          <div class="kv-line">未配置任何覆写与环境变量时使用的安全默认参数。</div>
-        </div>
+      <div class="layer-bar">
+        <strong>配置优先级</strong>
+        <span class="badge badge-override">LMDB 运行时覆写</span>
+        <span>&gt;</span>
+        <span class="badge badge-env">server/.env</span>
+        <span>&gt;</span>
+        <span class="badge badge-muted">代码默认值</span>
       </div>
       <div id="configGroups">
-        <div class="empty-state">正在加载多层配置…</div>
+        <div class="empty-state">加载中…</div>
       </div>
     </section>
   </div>
@@ -939,7 +912,7 @@ export function renderAdminBoardHtml(): string {
         const name = nickname || live?.nickname || authorId;
         if (isShared) {
           return '<div class="card-actions">'
-            + '<div class="card-actions-left">共享池当前状态：<strong style="color:var(--green)">已入池</strong>（' + esc(CATEGORY_LABEL[cat] || cat) + (live?.sharedSource ? ' · ' + esc(sourceText(live.sharedSource)) : '') + '）</div>'
+            + '<div class="card-actions-left"><strong style="color:var(--green)">已入池</strong> · ' + esc(CATEGORY_LABEL[cat] || cat) + (live?.sharedSource ? ' · ' + esc(sourceText(live.sharedSource)) : '') + '</div>'
             + '<div class="card-actions-right"><button class="btn btn-danger btn-sm" type="button" data-manual-action="remove" data-platform="' + esc(platform) + '" data-author-id="' + esc(authorId) + '" data-category="' + esc(cat) + '" data-name="' + esc(name) + '">移出共享池</button></div>'
           + '</div>';
         }
@@ -947,7 +920,7 @@ export function renderAdminBoardHtml(): string {
           '<option value="' + v + '"' + (v === cat ? ' selected' : '') + '>' + l + '</option>'
         ).join('');
         return '<div class="card-actions">'
-          + '<div class="card-actions-left">共享池当前状态：<strong>未入池</strong> · 可立即人工确认入池</div>'
+          + '<div class="card-actions-left">未入池</div>'
           + '<div class="card-actions-right"><select class="manual-cat-select">' + opts + '</select>'
           + '<button class="btn btn-primary btn-sm" type="button" data-manual-action="approve" data-platform="' + esc(platform) + '" data-author-id="' + esc(authorId) + '" data-name="' + esc(name) + '">人工确认入池</button></div>'
         + '</div>';
@@ -1010,13 +983,13 @@ export function renderAdminBoardHtml(): string {
         if (!state.snapshot) return;
         const { summary, analytics, records, accounts } = state.snapshot;
         const st = summary.sharedTotals;
-        el('adminSubStatus').textContent = (summary.llmEnabled ? '大模型：' + (summary.llmModel || '已启用') : '未配置大模型（纯双人模式）') + ' · 最近同步 ' + formatTime(summary.serverTime);
+        el('adminSubStatus').textContent = (summary.llmEnabled ? (summary.llmModel || '大模型已启用') : '双人仲裁模式') + ' · ' + formatTime(summary.serverTime);
 
         el('statsGrid').innerHTML = [
-          '<div class="stat-card ' + (summary.inProgressCount > 0 ? 'active-highlight' : '') + '"><div class="stat-label">正在审核中（实时）</div><div class="stat-value" style="color:' + (summary.inProgressCount > 0 ? 'var(--pink-text)' : 'var(--text)') + '">' + summary.inProgressCount + '</div><div class="stat-sub">实时提交流水共 ' + summary.recentSubmissionCount + ' 条</div></div>',
-          '<div class="stat-card"><div class="stat-label">等待第 2 位独立用户</div><div class="stat-value" style="color:var(--amber-bright)">' + summary.pendingQuorumAccounts + '</div><div class="stat-sub">可直接在下方人工确认入池</div></div>',
-          '<div class="stat-card"><div class="stat-label">共享屏蔽池总账号</div><div class="stat-value" style="color:var(--green)">' + st.total + '</div><div class="stat-sub">B 站 ' + st.bilibili + ' · 抖音 ' + st.douyin + ' · 小红书 ' + st.xiaohongshu + '</div></div>',
-          '<div class="stat-card"><div class="stat-label">分类分布（AI / 广告 / 诈骗）</div><div class="stat-value"><span>' + st.byCategory.ai + '</span><span class="stat-slash">/</span><span>' + st.byCategory.ad + '</span><span class="stat-slash">/</span><span>' + st.byCategory.scam + '</span></div><div class="stat-sub">模型平均耗时 ' + formatDuration(analytics.llmStats.avgLatencyMs) + '</div></div>',
+          '<div class="stat-card ' + (summary.inProgressCount > 0 ? 'active-highlight' : '') + '"><div class="stat-label">实时审核中</div><div class="stat-value" style="color:' + (summary.inProgressCount > 0 ? 'var(--pink-text)' : 'var(--text)') + '">' + summary.inProgressCount + '</div><div class="stat-sub">流水 ' + summary.recentSubmissionCount + ' 条</div></div>',
+          '<div class="stat-card"><div class="stat-label">待第 2 人确认</div><div class="stat-value" style="color:var(--amber-bright)">' + summary.pendingQuorumAccounts + '</div><div class="stat-sub">1 / 2 进度</div></div>',
+          '<div class="stat-card"><div class="stat-label">共享屏蔽池</div><div class="stat-value" style="color:var(--green)">' + st.total + '</div><div class="stat-sub">B 站 ' + st.bilibili + ' · 抖音 ' + st.douyin + ' · 小红书 ' + st.xiaohongshu + '</div></div>',
+          '<div class="stat-card"><div class="stat-label">AI / 广告 / 诈骗</div><div class="stat-value"><span>' + st.byCategory.ai + '</span><span class="stat-slash">/</span><span>' + st.byCategory.ad + '</span><span class="stat-slash">/</span><span>' + st.byCategory.scam + '</span></div><div class="stat-sub">平均耗时 ' + formatDuration(analytics.llmStats.avgLatencyMs) + '</div></div>',
         ].join('');
 
         const pf = el('filterPlatform').value;
@@ -1141,9 +1114,9 @@ export function renderAdminBoardHtml(): string {
         const ls = analytics.llmStats;
         const re = analytics.recentByEntry;
         el('analyticsExtraGrid').innerHTML = [
-          '<div class="stat-card"><div class="stat-label">近期大模型复核次数</div><div class="stat-value">' + ls.invocations + '</div><div class="stat-sub">通过 ' + ls.approved + ' 次（通过率 ' + (ls.invocations ? Math.round((ls.approved / ls.invocations) * 100) : 0) + '%）</div></div>',
-          '<div class="stat-card"><div class="stat-label">大模型平均 / P95 耗时</div><div class="stat-value"><span>' + formatDuration(ls.avgLatencyMs) + '</span><span class="stat-slash">/</span><span>' + formatDuration(ls.p95LatencyMs) + '</span></div><div class="stat-sub">基于最近 200 条审核流水实测统计</div></div>',
-          '<div class="stat-card"><div class="stat-label">近期入口分布</div><div class="stat-value"><span>' + re.comment + '</span><span class="stat-slash">/</span><span>' + re.profile + '</span><span class="stat-slash">/</span><span>' + re.official + '</span><span class="stat-slash">/</span><span>' + re.manual + '</span></div><div class="stat-sub">评论 · 主页 · 官方巡检 · 人工操作</div></div>',
+          '<div class="stat-card"><div class="stat-label">大模型调用</div><div class="stat-value">' + ls.invocations + '</div><div class="stat-sub">通过 ' + ls.approved + ' · ' + (ls.invocations ? Math.round((ls.approved / ls.invocations) * 100) : 0) + '%</div></div>',
+          '<div class="stat-card"><div class="stat-label">平均 / P95 耗时</div><div class="stat-value"><span>' + formatDuration(ls.avgLatencyMs) + '</span><span class="stat-slash">/</span><span>' + formatDuration(ls.p95LatencyMs) + '</span></div><div class="stat-sub">近期流水统计</div></div>',
+          '<div class="stat-card"><div class="stat-label">入口分布</div><div class="stat-value"><span>' + re.comment + '</span><span class="stat-slash">/</span><span>' + re.profile + '</span><span class="stat-slash">/</span><span>' + re.official + '</span><span class="stat-slash">/</span><span>' + re.manual + '</span></div><div class="stat-sub">评论 · 主页 · 官方 · 人工</div></div>',
         ].join('');
       }
 
@@ -1184,15 +1157,15 @@ export function renderAdminBoardHtml(): string {
       function renderConfig() {
         if (!state.configItems) return;
         const groups = [
-          { key: 'llm', title: '大模型复核配置（热生效）' },
-          { key: 'review', title: '审核策略与限流（热生效）' },
-          { key: 'board', title: '看板公开访问控制（热生效）' },
-          { key: 'infra', title: '基础设施配置（只读 · 需在 .env 与容器配置中修改）' },
+          { key: 'llm', title: '大模型' },
+          { key: 'review', title: '审核与限流' },
+          { key: 'board', title: '看板' },
+          { key: 'infra', title: '基础设施（只读）' },
         ];
         const sourceBadge = (s) => {
-          if (s === 'override') return '<span class="badge badge-override">生效层：运行时覆写 (LMDB)</span>';
-          if (s === 'env') return '<span class="badge badge-env">生效层：.env 环境变量</span>';
-          return '<span class="badge badge-muted">生效层：代码默认值</span>';
+          if (s === 'override') return '<span class="badge badge-override">LMDB 覆写</span>';
+          if (s === 'env') return '<span class="badge badge-env">.env</span>';
+          return '<span class="badge badge-muted">默认</span>';
         };
         el('configGroups').innerHTML = groups.map((g) => {
           const items = state.configItems.filter((item) => item.group === g.key);
@@ -1202,33 +1175,32 @@ export function renderAdminBoardHtml(): string {
             if (item.editable) {
               if (item.type === 'select') {
                 inputHtml = '<select data-cfg-input="' + esc(item.key) + '">'
-                  + (item.options || []).map((opt) => '<option value="' + esc(opt) + '"' + (opt === item.effectiveValue ? ' selected' : '') + '>' + esc(opt === '' ? '（关闭 / 留空）' : opt) + '</option>').join('')
+                  + (item.options || []).map((opt) => '<option value="' + esc(opt) + '"' + (opt === item.effectiveValue ? ' selected' : '') + '>' + esc(opt === '' ? '关闭' : opt) + '</option>').join('')
                   + '</select>';
               } else if (item.type === 'boolean') {
                 inputHtml = '<select data-cfg-input="' + esc(item.key) + '">'
-                  + '<option value="true"' + (item.effectiveValue !== 'false' ? ' selected' : '') + '>开启 (true)</option>'
-                  + '<option value="false"' + (item.effectiveValue === 'false' ? ' selected' : '') + '>关闭 (false)</option>'
+                  + '<option value="true"' + (item.effectiveValue !== 'false' ? ' selected' : '') + '>开启</option>'
+                  + '<option value="false"' + (item.effectiveValue === 'false' ? ' selected' : '') + '>关闭</option>'
                   + '</select>';
               } else if (item.type === 'secret') {
-                inputHtml = '<input data-cfg-input="' + esc(item.key) + '" type="password" placeholder="输入新密钥以热覆写（留空保存可清空）" autocomplete="off" />';
+                inputHtml = '<input data-cfg-input="' + esc(item.key) + '" type="password" placeholder="输入新密钥" autocomplete="off" />';
               } else if (item.type === 'number') {
                 inputHtml = '<input data-cfg-input="' + esc(item.key) + '" type="number" min="' + (item.min ?? 1) + '" max="' + (item.max ?? 999) + '" value="' + esc(item.effectiveValue) + '" />';
               } else {
-                inputHtml = '<input data-cfg-input="' + esc(item.key) + '" type="text" value="' + esc(item.effectiveValue) + '" placeholder="输入配置值" />';
+                inputHtml = '<input data-cfg-input="' + esc(item.key) + '" type="text" value="' + esc(item.effectiveValue) + '" placeholder="输入值" />';
               }
-              inputHtml += '<button class="btn btn-primary btn-sm" type="button" data-cfg-save="' + esc(item.key) + '">热保存</button>';
+              inputHtml += '<button class="btn btn-primary btn-sm" type="button" data-cfg-save="' + esc(item.key) + '">保存</button>';
               if (item.layers.overrideSet) {
-                inputHtml += '<button class="btn btn-sm" type="button" data-cfg-reset="' + esc(item.key) + '">清除覆写</button>';
+                inputHtml += '<button class="btn btn-sm" type="button" data-cfg-reset="' + esc(item.key) + '">重置</button>';
               }
             }
             return '<div class="config-item">'
               + '<div>'
                 + '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;"><strong>' + esc(item.label) + '</strong><code>' + esc(item.key) + '</code>' + sourceBadge(item.effectiveSource) + '</div>'
-                + '<div class="kv-line">' + esc(item.description) + '</div>'
                 + '<div class="config-layers-line">'
-                  + '<span>当前生效：<strong>' + esc(item.effectiveValue || '（空）') + '</strong></span>'
-                  + '<span>.env：' + esc(item.layers.envSet ? item.layers.envValue : '未设置') + '</span>'
-                  + '<span>默认值：' + esc(item.layers.defaultValue || '（空）') + '</span>'
+                  + '<span>生效：<strong>' + esc(item.effectiveValue || '空') + '</strong></span>'
+                  + '<span>.env：' + esc(item.layers.envSet ? item.layers.envValue : '未设') + '</span>'
+                  + '<span>默认：' + esc(item.layers.defaultValue || '空') + '</span>'
                 + '</div>'
               + '</div>'
               + '<div class="config-editor">' + inputHtml + '</div>'
@@ -1338,7 +1310,7 @@ export function renderAdminBoardHtml(): string {
           el('loginErr').textContent = err.message || '登录失败';
         } finally {
           btn.disabled = false;
-          btn.textContent = '登录管理后台';
+          btn.textContent = '登录';
         }
       });
 
@@ -1482,7 +1454,7 @@ export function renderAdminBoardHtml(): string {
           showToast(err.message || '探测失败', true);
         } finally {
           btn.disabled = false;
-          btn.textContent = '一键实测大模型连通性';
+          btn.textContent = '测试模型连通';
         }
       });
 
