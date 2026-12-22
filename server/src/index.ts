@@ -27,7 +27,7 @@ import {
 } from './client-version';
 import { getEffectiveMinWriteClientVersion } from './runtime-config';
 import { maybeCleanupRateLimit, checkRateLimit, RATE_LIMITS } from './rateLimit';
-import { AI_SCRIPT_LABEL_PREFIX, isValidCid, mergePartCache, PartCache, readLabelCache, selectVideoRecord } from './part-cache';
+import { AI_SCRIPT_LABEL_PREFIX, isValidCid, mergePartCache, parseAdPartCache, PartCache, readLabelCache, selectVideoRecord, serializeAdPartCache } from './part-cache';
 import {
   AdRecord,
   AiScriptRecord,
@@ -110,7 +110,7 @@ app.get('/api/cache/:bvid', (req, res) => {
     return res.json({ success: true, data: null, exists: false });
   }
   try {
-    const cache = JSON.parse(value) as PartCache<AdRecord>;
+    const cache = parseAdPartCache<AdRecord>(value, bvid);
     const record = selectVideoRecord(cache);
     const data = record?.accuracy === 'accurate' ? record : null;
     return res.json({ success: true, data, exists: data !== null, parts: req.query.parts === '1' ? cache.parts : undefined });
@@ -134,12 +134,12 @@ app.post(['/api/cache', '/api/cache/part'], (req, res) => {
 
   const existingValue = kvGet(validated.bvid);
   const cache = mergePartCache<AdRecord>(
-    existingValue === null ? {} : JSON.parse(existingValue),
+    parseAdPartCache<AdRecord>(existingValue, validated.bvid),
     { ...validated, version: DATA_VERSION },
     isValidCid(cid) ? cid : undefined,
     req.body.page === 1,
   );
-  kvPut(validated.bvid, JSON.stringify(cache));
+  kvPut(validated.bvid, serializeAdPartCache(cache));
   res.json({ success: true, data: { bvid: validated.bvid, cid, accuracy: validated.accuracy } });
 });
 
@@ -302,7 +302,7 @@ app.post('/api/batch', (req, res) => {
     const adValue = kvGet(bvid);
     if (adValue) {
       try {
-        const record = selectVideoRecord(JSON.parse(adValue) as PartCache<AdRecord>, true);
+        const record = selectVideoRecord(parseAdPartCache<AdRecord>(adValue, bvid), true);
         if (record?.accuracy === 'accurate') ad = record;
       } catch {
         // 损坏记录按无数据处理

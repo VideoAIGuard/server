@@ -8,7 +8,7 @@ import http from 'supertest';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { app, initDb, parseTrustProxy } from './index';
 import { RATE_LIMITS } from './rateLimit';
-import { closeDb, kvPut, recordCommentReporter, saveCommentVerdict } from './db';
+import { closeDb, kvGet, kvPut, recordCommentReporter, saveCommentVerdict } from './db';
 import { importLegacySharedAuthors } from './migrate-comment-blocklist';
 
 // 测试执行远快于真实用户，放开限流避免测试互相撞 429
@@ -79,6 +79,75 @@ const adBody = {
 };
 
 describe('自建缓存服务 API', () => {
+  it('无广告记录写入时自动极简压缩存储，读取与批量查询透明还原，且支持后续纠错覆盖', async () => {
+    const bvid = 'BV1noAd411c7D';
+    const noAdPart = {
+      ...adBody,
+      bvid,
+      cid: '10010',
+      page: 1,
+      exist: false,
+      goodName: [],
+      adTimeRanges: [],
+      accuracy: 'accurate',
+    };
+    const saveRes = await request(appWithDb).post('/api/cache/part').send(noAdPart);
+    expect(saveRes.status).toBe(200);
+    // 底层存储为极简格式，仅 ~25 字节
+    expect(kvGet(bvid)).toBe('{"f":"10010","p":{"10010":0}}');
+
+    // GET /api/cache/:bvid?parts=1 与 POST /api/batch 透明还原为完整 AdRecord
+    const getRes = await request(appWithDb).get(`/api/cache/${bvid}?parts=1`);
+    expect(getRes.status).toBe(200);
+    expect(getRes.body.parts['10010']).toMatchObject({
+      bvid,
+      exist: false,
+      goodName: [],
+      adTimeRanges: [],
+      accuracy: 'accurate',
+      source: 'ai',
+      version: 1,
+    });
+
+    const batchRes = await request(appWithDb).post('/api/batch').send({ bvids: [bvid] });
+    expect(batchRes.status).toBe(200);
+    expect(batchRes.body.data[bvid].ad).toMatchObject({
+      bvid,
+      exist: false,
+      adTimeRanges: [],
+      accuracy: 'accurate',
+    });
+
+    // 用户后续提交广告区间纠错覆盖该分 P，正常展开为完整广告记录
+    const fixRes = await request(appWithDb).post('/api/cache/part').send({
+      ...adBody,
+      bvid,
+      cid: '10010',
+      page: 1,
+      exist: true,
+      goodName: ['纠错商品'],
+      adTimeRanges: [[20, 50]],
+      source: 'user',
+    });
+    expect(fixRes.status).toBe(200);
+    const afterFix = await request(appWithDb).get(`/api/cache/${bvid}?parts=1`);
+    expect(afterFix.body.parts['10010']).toMatchObject({
+      bvid,
+      exist: true,
+      goodName: ['纠错商品'],
+      adTimeRanges: [[20, 50]],
+      source: 'user',
+    });
+
+    // 旧平铺极简标记 "0" 也可透明还原
+    const legacyBvid = 'BV1lgCy411c7D';
+    kvPut(legacyBvid, '0');
+    const legacyRes = await request(appWithDb).get(`/api/cache/${legacyBvid}`);
+    expect(legacyRes.status).toBe(200);
+    expect(legacyRes.body.exists).toBe(true);
+    expect(legacyRes.body.data).toMatchObject({ bvid: legacyBvid, exist: false, adTimeRanges: [], accuracy: 'accurate' });
+  });
+
   it('写入接口拦截低版本或缺失版本号客户端并静默返回 200 不写库，读取接口不限版本', async () => {
     const oldAdBody = JSON.stringify({ ...adBody, bvid: 'BV1old411c7mD', clientVersion: '1.9.9' });
     const oldWrite = await http(appWithDb)

@@ -1,5 +1,5 @@
 /** Cloudflare Worker 公共缓存与 AI 评论双通道复核接口，与 server/ 保持协议功能一致。 */
-import { AI_SCRIPT_LABEL_PREFIX, isValidCid, mergePartCache, type PartCache, readLabelCache, selectVideoRecord } from '../../server/src/part-cache';
+import { AI_SCRIPT_LABEL_PREFIX, isValidCid, mergePartCache, parseAdPartCache, type PartCache, readLabelCache, selectVideoRecord, serializeAdPartCache } from '../../server/src/part-cache';
 import {
   type AdRecord, type AiScriptRecord, DATA_VERSION, isValidBvid,
   MAX_BATCH_BVIDS, MAX_BODY_SIZE, validateAiScriptBody, validateSaveBody,
@@ -538,7 +538,7 @@ export default {
       }
 
       try {
-        const cache = JSON.parse(value) as PartCache<AdRecord>;
+        const cache = parseAdPartCache<AdRecord>(value, bvid);
         const record = selectVideoRecord(cache);
         const data = record?.accuracy === 'accurate' ? record : null;
         return jsonResponse({
@@ -572,14 +572,14 @@ export default {
 
       const existingValue = await env.VIDEO_AD_GUARD_KV.get(validated.bvid);
       const cache = mergePartCache<AdRecord>(
-        existingValue === null ? {} : JSON.parse(existingValue),
+        parseAdPartCache<AdRecord>(existingValue, validated.bvid),
         { ...validated, version: DATA_VERSION },
         isValidCid(cid) ? cid : undefined,
         body.page === 1,
       );
       await env.VIDEO_AD_GUARD_KV.put(
         validated.bvid,
-        JSON.stringify(cache)
+        serializeAdPartCache(cache)
       );
 
       return jsonResponse({ success: true, data: { bvid: validated.bvid, cid, accuracy: validated.accuracy } });
@@ -697,7 +697,7 @@ export default {
         let ad: AdRecord | null = null;
         if (adValue) {
           try {
-            const record = selectVideoRecord(JSON.parse(adValue) as PartCache<AdRecord>, true);
+            const record = selectVideoRecord(parseAdPartCache<AdRecord>(adValue, bvid), true);
             if (record?.accuracy === 'accurate') ad = record;
           } catch { /* 损坏记录按无数据处理 */ }
         }
