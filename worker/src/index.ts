@@ -274,11 +274,6 @@ export default {
           report,
           reporterId,
           verdictKey,
-          verifyComment: (item) => fetchVerifiedBilibiliComment(item, env.BILIBILI_REVIEW_COOKIE),
-          checkOfficialAi: async (uid) => {
-            const info = await fetchBilibiliSpaceAccountInfo(uid, AbortSignal.timeout(6_000), env.BILIBILI_REVIEW_COOKIE);
-            return info?.isOfficialAi === true;
-          },
           reviewWithLlm: llmEnabled
             ? (comment, category) => reviewCommentWithFetch(comment, modelConfig, category)
             : undefined,
@@ -392,9 +387,6 @@ export default {
           report,
           reporterId,
           verdictKey,
-          fetchBilibiliSpaceAccount: report.platform === 'bilibili'
-            ? (uid) => fetchBilibiliSpaceAccountInfo(uid, AbortSignal.timeout(6_000), env.BILIBILI_REVIEW_COOKIE)
-            : undefined,
           reviewWithLlm: llmEnabled
             ? (item) => reviewProfileWithFetch(item, modelConfig)
             : undefined,

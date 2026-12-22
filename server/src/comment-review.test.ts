@@ -505,33 +505,41 @@ describe('评论核验、白名单与三分类双通道复核', () => {
       expect(prompt).not.toContain('LV');
     }
 
-    // 1. B 站主页：命中官方 AI 标记零模型成本直通，LV6 受白名单保护
+    // 1. B 站主页：使用客户端上报字段直接执行白名单保护与双通道复核，无需服务端爬取
     const biliStore = createMemoryStore();
-    const biliAiReport = parseProfileReport({ platform: 'bilibili', authorId: '3747581299526926', category: 'ai' });
+    expect(parseProfileReport({ platform: 'bilibili', authorId: '3747581299526926', category: 'ai' })).toBeNull();
+    const biliAiReport = parseProfileReport({
+      platform: 'bilibili',
+      authorId: '3747581299526926',
+      category: 'ai',
+      nickname: '琉鱼LV666',
+      sign: '吃白饭',
+      level: 2,
+      follower: 4,
+    });
     expect(biliAiReport).not.toBeNull();
-    let llmCalled = false;
-    const officialFast = await evaluateProfileReview({
+    const biliLlmHit = await evaluateProfileReview({
       store: biliStore,
       report: biliAiReport!,
       reporterId: 'install-1',
       verdictKey: 'p-bili-1',
-      fetchBilibiliSpaceAccount: async (uid) => ({
-        uid, nickname: '琉鱼LV666', sign: '吃白饭', level: 2, follower: 4, isOfficialAi: true, noticeContent: '此账号疑为AI账号',
-      }),
-      reviewWithLlm: async () => { llmCalled = true; return false; },
+      reviewWithLlm: async () => true,
     });
-    expect(officialFast).toEqual({ status: 'ok', shared: true, reason: 'bili_official', category: 'ai' });
-    expect(llmCalled).toBe(false);
+    expect(biliLlmHit).toEqual({ status: 'ok', shared: true, reason: 'llm', category: 'ai', reporters: 1, threshold: 2 });
 
-    const biliWlReport = parseProfileReport({ platform: 'bilibili', authorId: '2', category: 'ad' });
+    const biliWlReport = parseProfileReport({
+      platform: 'bilibili',
+      authorId: '2',
+      category: 'ad',
+      nickname: '碧诗',
+      level: 6,
+      follower: 1000000,
+    });
     const biliWl = await evaluateProfileReview({
       store: biliStore,
       report: biliWlReport!,
       reporterId: 'install-1',
       verdictKey: 'p-bili-wl',
-      fetchBilibiliSpaceAccount: async (uid) => ({
-        uid, nickname: '碧诗', sign: '', level: 6, follower: 1000000, isOfficialAi: false, noticeContent: '',
-      }),
     });
     expect(biliWl).toEqual({ status: 'whitelisted', whitelistReason: 'level_6', category: 'ad' });
 
@@ -583,34 +591,64 @@ describe('评论核验、白名单与三分类双通道复核', () => {
     })).toEqual({ status: 'ok', shared: true, reason: 'quorum', category: 'ad', reporters: 2, threshold: 2 });
   });
 
-  it('真实 B 站 /x/v2/reply/detail 与 /x/relation/stat 接口返回可解析的等级、昵称与粉丝数', async () => {
-    const aid = '117681416116825';
-    const rootId = '321368054529';
-    const headers = { Referer: 'https://www.bilibili.com/', 'User-Agent': 'Mozilla/5.0' };
-    const detail = await fetch(`https://api.bilibili.com/x/v2/reply/detail?type=1&oid=${aid}&root=${rootId}`, {
-      headers,
-      signal: AbortSignal.timeout(7_000),
-    }).then(response => response.json()) as { code?: number; data?: { root?: BilibiliReply; upper?: { mid?: number } } };
-    expect(detail.code).toBe(0);
-    const root = detail.data?.root;
-    expect(root).toBeDefined();
-
-    const text = root!.content!.message!.replace(/\r\n?/g, '\n').trim();
-    const uid = root!.mid_str ?? root!.member?.mid ?? String(root!.mid);
-    const replyId = root!.rpid_str ?? String(root!.rpid);
-    const follower = await fetchBilibiliFollowerCount(uid, AbortSignal.timeout(7_000));
-    expect(follower).toBeTypeOf('number');
-    expect(follower!).toBeGreaterThanOrEqual(0);
-
-    const verified = extractVerifiedComment(root, { aid, replyId, uid, text }, {
-      upperMid: detail.data?.upper?.mid ? String(detail.data.upper.mid) : undefined,
-      follower,
+  it('B 站评论无源站核验时直接采用客户端上报字段执行白名单与模型复核', async () => {
+    const parsed = parseCommentReport({
+      aid: '117681416116825',
+      replyId: '321368054529',
+      uid: '123456',
+      text: '这段视频逻辑非常清晰，从三个维度总结一下。',
+      category: 'ai',
+      nickname: '某条大肥鱼',
+      sign: '主页看福利短链',
+      level: 2,
+      follower: 12,
+      isVideoOwner: false,
+      jumpUrls: [{ title: '点我看详情', url: 'https://example.com/promo' }],
+      hasPictures: true,
     });
-    expect(verified).not.toBeNull();
-    expect(verified!.level).toBeTypeOf('number');
-    expect(verified!.level!).toBeGreaterThanOrEqual(0);
-    expect(verified!.level!).toBeLessThanOrEqual(6);
-    expect(verified!.nickname.length).toBeGreaterThan(0);
-    expect(verified!.follower).toBe(follower);
-  }, 15_000);
+    expect(parsed).not.toBeNull();
+    const store = createMemoryStore();
+    let seenPayload: VerifiedComment | null = null;
+    const res = await evaluateDualChannelReview({
+      store,
+      report: parsed!,
+      reporterId: 'install-direct',
+      verdictKey: 'k-direct',
+      reviewWithLlm: async (comment) => {
+        seenPayload = comment;
+        return true;
+      },
+    });
+    expect(res).toEqual({ status: 'ok', shared: true, reason: 'llm', category: 'ai', reporters: 1, threshold: 2 });
+    expect(seenPayload).toEqual({
+      text: '这段视频逻辑非常清晰，从三个维度总结一下。',
+      nickname: '某条大肥鱼',
+      sign: '主页看福利短链',
+      level: 2,
+      isSeniorMember: false,
+      follower: 12,
+      isVideoOwner: false,
+      jumpUrls: [{ title: '点我看详情', url: 'https://example.com/promo' }],
+      hasPictures: true,
+    });
+
+    // 客户端携带 LV6 / 粉丝 > 100 / UP 主时直接触发白名单保护
+    const wlReport = parseCommentReport({
+      aid: '117681416116825',
+      replyId: '321368054530',
+      uid: '654321',
+      text: '测试评论',
+      category: 'ad',
+      level: 6,
+      follower: 20,
+    });
+    const wlRes = await evaluateDualChannelReview({
+      store,
+      report: wlReport!,
+      reporterId: 'install-direct',
+      verdictKey: 'k-direct-wl',
+      reviewWithLlm: async () => { throw new Error('白名单不应触发模型'); },
+    });
+    expect(wlRes).toEqual({ status: 'whitelisted', whitelistReason: 'level_6', category: 'ad' });
+  });
 });

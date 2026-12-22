@@ -932,51 +932,42 @@ export function renderAdminBoardHtml(): string {
           const ok = st === 'approved_shared';
           return [
             { name: '1. 人工操作', cls: 'done', desc: ok ? '管理员确认入池' : '管理员移出共享池' },
-            { name: '2. 源站核验', cls: 'skip', desc: '人工直通' },
-            { name: '3. 白名单 / 人数', cls: 'skip', desc: ok ? '人工覆盖生效' : '已清空累计人数' },
-            { name: '4. 大模型复核', cls: 'skip', desc: '人工裁定免模型' },
-            { name: '5. 最终结论', cls: ok ? 'done' : 'warn', desc: ok ? '已立即加入共享池' : '已从共享池移除' },
+            { name: '2. 白名单 / 人数', cls: 'skip', desc: ok ? '人工覆盖生效' : '已清空累计人数' },
+            { name: '3. 大模型复核', cls: 'skip', desc: '人工裁定免模型' },
+            { name: '4. 最终结论', cls: ok ? 'done' : 'warn', desc: ok ? '已立即加入共享池' : '已从共享池移除' },
           ];
         }
         const done = record.status === 'completed';
-        const isBili = record.platform === 'bilibili';
         const isOfficial = record.entryType === 'official';
         const s1 = { name: '1. 收到提交', cls: 'done', desc: ENTRY_LABEL[record.entryType] || record.entryType };
-        let s2 = { name: '2. 源站核验', cls: 'skip', desc: '客户端直传画像' };
-        if (isBili) {
-          if (st === 'verifying_origin' || st === 'checking_official') s2 = { name: '2. B 站核验', cls: 'active', desc: '查询原文/空间信息…' };
-          else if (st === 'unverified' || st === 'unavailable') s2 = { name: '2. B 站核验', cls: 'fail', desc: st === 'unverified' ? '原文未匹配' : '接口不可用' };
-          else if (st === 'received') s2 = { name: '2. B 站核验', cls: '', desc: '等待执行' };
-          else s2 = { name: '2. B 站核验', cls: 'done', desc: record.account?.isOfficialAi ? '命中官方 AI 标识' : '已核验通过' };
-        }
-        let s3 = { name: '3. 白名单 / 人数', cls: '', desc: '等待统计' };
-        if (st === 'whitelisted') s3 = { name: '3. 白名单 / 人数', cls: 'warn', desc: '拦截：' + (WHITELIST_LABEL[record.whitelistReason] || '白名单') };
-        else if (record.reason === 'already_shared') s3 = { name: '3. 白名单 / 人数', cls: 'done', desc: '已在共享池' };
-        else if (record.reason === 'bili_official') s3 = { name: '3. 白名单 / 人数', cls: 'done', desc: '官方 AI 免计数' };
-        else if (isOfficial) s3 = { name: '3. 白名单 / 人数', cls: done ? 'done' : '', desc: done ? '非白名单' : '待校验' };
+        let s2 = { name: '2. 白名单 / 人数', cls: '', desc: '等待统计' };
+        if (st === 'whitelisted') s2 = { name: '2. 白名单 / 人数', cls: 'warn', desc: '拦截：' + (WHITELIST_LABEL[record.whitelistReason] || '白名单') };
+        else if (record.reason === 'already_shared') s2 = { name: '2. 白名单 / 人数', cls: 'done', desc: '已在共享池' };
+        else if (record.reason === 'bili_official') s2 = { name: '2. 白名单 / 人数', cls: 'done', desc: '官方 AI 标记' };
+        else if (isOfficial) s2 = { name: '2. 白名单 / 人数', cls: done ? 'done' : '', desc: done ? '非白名单' : '待校验' };
         else if (typeof record.reporters === 'number') {
           const thr = record.threshold || 2;
-          s3 = { name: '3. 白名单 / 人数', cls: record.reporters >= thr ? 'done' : 'warn', desc: '独立举报 ' + record.reporters + ' / ' + thr };
+          s2 = { name: '2. 白名单 / 人数', cls: record.reporters >= thr ? 'done' : 'warn', desc: '独立举报 ' + record.reporters + ' / ' + thr };
         } else if (st === 'unverified' || st === 'unavailable') {
-          s3 = { name: '3. 白名单 / 人数', cls: 'skip', desc: '前置核验终止' };
+          s2 = { name: '2. 白名单 / 人数', cls: 'skip', desc: '未进入统计' };
         }
-        let s4 = { name: '4. 大模型复核', cls: 'skip', desc: '未触发' };
-        if (st === 'llm_reviewing') s4 = { name: '4. 大模型复核', cls: 'active', desc: (record.llm?.model || 'LLM') + ' 推理中…' };
-        else if (record.llm?.error) s4 = { name: '4. 大模型复核', cls: 'fail', desc: record.llm.error };
+        let s3 = { name: '3. 大模型复核', cls: 'skip', desc: '未触发' };
+        if (st === 'llm_reviewing') s3 = { name: '3. 大模型复核', cls: 'active', desc: (record.llm?.model || 'LLM') + ' 推理中…' };
+        else if (record.llm?.error) s3 = { name: '3. 大模型复核', cls: 'fail', desc: record.llm.error };
         else if (typeof record.llm?.approved === 'boolean') {
           const dur = record.llm.durationMs != null ? ' · ' + formatDuration(record.llm.durationMs) : (record.llm.cached ? ' · 命中缓存' : '');
-          s4 = { name: '4. 大模型复核', cls: record.llm.approved ? 'done' : 'warn', desc: (record.llm.approved ? '判定通过' : '未达直通标准') + dur };
+          s3 = { name: '3. 大模型复核', cls: record.llm.approved ? 'done' : 'warn', desc: (record.llm.approved ? '判定通过' : '未达直通标准') + dur };
         } else if (!record.llm?.enabled && !isOfficial) {
-          s4 = { name: '4. 大模型复核', cls: 'skip', desc: '仅双人模式' };
+          s3 = { name: '3. 大模型复核', cls: 'skip', desc: '仅双人模式' };
         }
-        let s5 = { name: '5. 最终结论', cls: '', desc: '等待中…' };
-        if (st === 'approved_shared') s5 = { name: '5. 最终结论', cls: 'done', desc: '已入共享池（' + sourceText(record.reason) + '）' };
-        else if (st === 'manual_removed') s5 = { name: '5. 最终结论', cls: 'warn', desc: '已人工移出共享池' };
-        else if (st === 'quorum_pending') s5 = { name: '5. 最终结论', cls: 'warn', desc: '已记录，待第 2 人' };
-        else if (st === 'whitelisted') s5 = { name: '5. 最终结论', cls: 'warn', desc: '白名单放行' };
-        else if (st === 'failed' || st === 'unverified' || st === 'unavailable') s5 = { name: '5. 最终结论', cls: 'fail', desc: STAGE_META[st]?.text || st };
-        else if (st === 'not_official_ai') s5 = { name: '5. 最终结论', cls: 'skip', desc: '未命中官方标识' };
-        return [s1, s2, s3, s4, s5];
+        let s4 = { name: '4. 最终结论', cls: '', desc: '等待中…' };
+        if (st === 'approved_shared') s4 = { name: '4. 最终结论', cls: 'done', desc: '已入共享池（' + sourceText(record.reason) + '）' };
+        else if (st === 'manual_removed') s4 = { name: '4. 最终结论', cls: 'warn', desc: '已人工移出共享池' };
+        else if (st === 'quorum_pending') s4 = { name: '4. 最终结论', cls: 'warn', desc: '已记录，待第 2 人' };
+        else if (st === 'whitelisted') s4 = { name: '4. 最终结论', cls: 'warn', desc: '白名单放行' };
+        else if (st === 'failed' || st === 'unverified' || st === 'unavailable') s4 = { name: '4. 最终结论', cls: 'fail', desc: STAGE_META[st]?.text || st };
+        else if (st === 'not_official_ai') s4 = { name: '4. 最终结论', cls: 'skip', desc: '未命中官方标识' };
+        return [s1, s2, s3, s4];
       }
 
       function renderReviewsAndAnalytics() {

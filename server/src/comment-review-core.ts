@@ -70,6 +70,14 @@ export interface CommentReport {
   text: string;
   rootId?: string;
   category: CommentBlockCategory;
+  nickname?: string;
+  sign?: string;
+  level?: number | null;
+  isSeniorMember?: boolean;
+  follower?: number | null;
+  isVideoOwner?: boolean;
+  jumpUrls?: CommentJumpLink[];
+  hasPictures?: boolean;
 }
 
 export interface BilibiliJumpUrlItem {
@@ -514,8 +522,8 @@ export function parseProfileReport(body: Record<string, unknown> | null | undefi
       .slice(0, MAX_RECENT_WORKS)
     : [];
 
-  // 抖音与小红书不回查服务端，至少需要提供账号名、简介或近期作品中的一项
-  if (platform !== 'bilibili' && !nickname && !sign && recentWorks.length === 0) {
+  // 三平台均由客户端直接采集主页画像，至少需要提供账号名、简介或近期作品中的一项
+  if (!nickname && !sign && recentWorks.length === 0) {
     return null;
   }
 
@@ -648,6 +656,20 @@ export function normalizeCommentText(text: string): string {
   return text.replace(/\r\n?/g, '\n').trim();
 }
 
+function parseClientJumpUrls(raw: unknown): CommentJumpLink[] {
+  if (!Array.isArray(raw)) return [];
+  const links: CommentJumpLink[] = [];
+  for (const item of raw) {
+    if (links.length >= MAX_JUMP_URLS) break;
+    if (!item || typeof item !== 'object') continue;
+    const entry = item as { title?: unknown; url?: unknown };
+    const title = typeof entry.title === 'string' ? entry.title.trim().slice(0, 80) : '';
+    const url = typeof entry.url === 'string' ? entry.url.trim().slice(0, 200) : '';
+    if (title || url) links.push({ title, url });
+  }
+  return links;
+}
+
 export function parseCommentReport(body: Partial<CommentReport> | null | undefined): CommentReport | null {
   if (!body || !validId(body.aid) || !validId(body.replyId) || !validId(body.uid)
     || (body.rootId !== undefined && !validId(body.rootId))
@@ -656,7 +678,45 @@ export function parseCommentReport(body: Partial<CommentReport> | null | undefin
   if (!category) return null;
   const text = normalizeCommentText(body.text);
   if (!text) return null;
-  return { aid: body.aid, replyId: body.replyId, uid: body.uid, text, rootId: body.rootId, category };
+  const nickname = typeof body.nickname === 'string' ? body.nickname.trim().slice(0, MAX_NICKNAME) : '';
+  const sign = typeof body.sign === 'string' ? body.sign.trim().slice(0, MAX_SIGN) : '';
+  const level = parseBilibiliLevel(body.level);
+  const follower = parseFollowerCount(body.follower);
+  const isSeniorMember = body.isSeniorMember === true;
+  const isVideoOwner = body.isVideoOwner === true;
+  const jumpUrls = parseClientJumpUrls(body.jumpUrls);
+  const hasPictures = body.hasPictures === true;
+  return {
+    aid: body.aid,
+    replyId: body.replyId,
+    uid: body.uid,
+    text,
+    rootId: body.rootId,
+    category,
+    ...(nickname ? { nickname } : {}),
+    ...(sign ? { sign } : {}),
+    ...(level !== null ? { level } : {}),
+    ...(isSeniorMember ? { isSeniorMember } : {}),
+    ...(follower !== null ? { follower } : {}),
+    ...(isVideoOwner ? { isVideoOwner } : {}),
+    ...(jumpUrls.length > 0 ? { jumpUrls } : {}),
+    ...(hasPictures ? { hasPictures } : {}),
+  };
+}
+
+/** 将客户端上报的评论与页面元数据直接转换为复核输入，不再向源站爬取核验。 */
+export function buildVerifiedCommentFromReport(report: CommentReport): VerifiedComment {
+  return {
+    text: report.text,
+    nickname: report.nickname ?? '',
+    sign: report.sign ?? '',
+    level: report.level ?? null,
+    isSeniorMember: report.isSeniorMember === true,
+    follower: report.follower ?? null,
+    isVideoOwner: report.isVideoOwner === true,
+    jumpUrls: report.jumpUrls ?? [],
+    hasPictures: report.hasPictures === true,
+  };
 }
 
 export function parseOfficialAiAccountReport(body: { uid?: unknown } | null | undefined): { uid: string } | null {
@@ -1104,8 +1164,8 @@ async function invokeReviewModelWithFetch(
 /**
  * 执行带白名单硬保护的三分类双通道评论复核：
  * 1. 已在共享名单中的作者直接返回 already_shared。
- * 2. 先向 B 站核验评论原文与作者画像，防止伪造举报。
- * 3. 白名单硬拦截：视频 UP 主 / LV6 / 粉丝 > 100 直接返回 whitelisted，不计人数、不调模型、不发布。
+ * 2. 直接采用客户端上报的评论原文与账号元数据（不再由服务端爬取源站）。
+ * 3. 白名单硬保护：视频 UP 主 / LV6 / 粉丝 > 100 直接返回 whitelisted，不计人数、不调模型、不发布。
  * 4. 记录独立举报人计数，达到 2 名独立用户立即发布（通道 A）。
  * 5. 已配置 LLM 时按对应分类调用专属模型审核，判定通过立即发布（通道 B）。
  */
@@ -1114,7 +1174,7 @@ export async function evaluateDualChannelReview(options: {
   report: CommentReport;
   reporterId: string;
   verdictKey: string;
-  verifyComment: (report: CommentReport) => Promise<VerifiedComment | null>;
+  verifyComment?: (report: CommentReport) => Promise<VerifiedComment | null>;
   checkOfficialAi?: (uid: string) => Promise<boolean>;
   reviewWithLlm?: (comment: VerifiedComment, category: CommentBlockCategory) => Promise<boolean>;
 }): Promise<DualChannelReviewResult> {
@@ -1125,7 +1185,9 @@ export async function evaluateDualChannelReview(options: {
     return { status: 'ok', shared: true, reason: 'already_shared', category };
   }
 
-  const verified = await verifyComment(report);
+  const verified = verifyComment
+    ? await verifyComment(report)
+    : buildVerifiedCommentFromReport(report);
   if (verified === null) return { status: 'unverified' };
 
   const whitelistReason = checkCommentWhitelist(verified);

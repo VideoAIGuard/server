@@ -198,18 +198,26 @@ export async function postCommentReview(req: Request, res: Response): Promise<vo
     if (reviewInFlight.size >= getEffectiveMaxConcurrent()) return apiError(res, 429, '复核繁忙，请稍后重试');
     const llmConfig = getEnvReviewModelConfig();
     const llmEnabled = isLlmReviewConfigured(llmConfig);
-    const biliCookie = getEffectiveBilibiliCookie();
     const audit = startReviewAudit({
       platform: 'bilibili',
       entryType: 'comment',
       category: report.category,
       authorId: report.uid,
       reporterId,
+      account: {
+        nickname: report.nickname || undefined,
+        sign: report.sign || undefined,
+        level: report.level ?? null,
+        follower: report.follower ?? null,
+        isVideoOwner: report.isVideoOwner,
+      },
       submission: {
         contentId: report.aid,
         replyId: report.replyId,
         rootId: report.rootId,
         commentText: report.text,
+        jumpUrls: report.jumpUrls?.map((link) => (link.title ? `${link.title} (${link.url})` : link.url)),
+        hasPictures: report.hasPictures,
       },
     });
     const auditedStore = wrapStoreWithAudit(lmdbStore, audit);
@@ -218,51 +226,6 @@ export async function postCommentReview(req: Request, res: Response): Promise<vo
       report,
       reporterId,
       verdictKey,
-      verifyComment: async (item) => {
-        updateReviewAudit(audit, {
-          stage: 'verifying_origin',
-          label: '向 B 站核验评论原文与账号信息',
-          detail: `视频 aid ${item.aid} · 评论 ${item.replyId}`,
-        });
-        const verified = await fetchVerifiedBilibiliComment(item, biliCookie);
-        if (verified) {
-          updateReviewAudit(audit, {
-            account: {
-              nickname: verified.nickname,
-              sign: verified.sign,
-              level: verified.level,
-              follower: verified.follower,
-              isVideoOwner: verified.isVideoOwner,
-            },
-            submission: {
-              commentText: verified.text,
-              jumpUrls: verified.jumpUrls.map((link) => (link.title ? `${link.title} (${link.url})` : link.url)),
-              hasPictures: verified.hasPictures,
-            },
-          });
-        }
-        return verified;
-      },
-      checkOfficialAi: async (uid) => {
-        updateReviewAudit(audit, {
-          stage: 'checking_official',
-          label: '检查 B 站官方 AI 账号标识',
-        });
-        const info = await fetchBilibiliSpaceAccountInfo(uid, AbortSignal.timeout(6_000), biliCookie);
-        if (info) {
-          updateReviewAudit(audit, {
-            account: {
-              nickname: info.nickname || undefined,
-              sign: info.sign || undefined,
-              level: info.level,
-              follower: info.follower,
-              isOfficialAi: info.isOfficialAi,
-              noticeContent: info.noticeContent || undefined,
-            },
-          });
-        }
-        return info?.isOfficialAi === true;
-      },
       reviewWithLlm: llmEnabled
         ? async (comment, category) => {
           updateReviewAudit(audit, {
@@ -606,7 +569,6 @@ export async function postProfileReview(req: Request, res: Response): Promise<vo
     if (reviewInFlight.size >= getEffectiveMaxConcurrent()) return apiError(res, 429, '复核繁忙，请稍后重试');
     const llmConfig = getEnvReviewModelConfig();
     const llmEnabled = isLlmReviewConfigured(llmConfig);
-    const biliCookie = getEffectiveBilibiliCookie();
     const audit = startReviewAudit({
       platform: report.platform,
       entryType: 'profile',
@@ -632,29 +594,6 @@ export async function postProfileReview(req: Request, res: Response): Promise<vo
       report,
       reporterId,
       verdictKey,
-      fetchBilibiliSpaceAccount: report.platform === 'bilibili'
-        ? async (uid) => {
-          updateReviewAudit(audit, {
-            stage: 'verifying_origin',
-            label: '向 B 站回查空间权威画像与白名单字段',
-            detail: `UID ${uid}`,
-          });
-          const info = await fetchBilibiliSpaceAccountInfo(uid, AbortSignal.timeout(6_000), biliCookie);
-          if (info) {
-            updateReviewAudit(audit, {
-              account: {
-                nickname: info.nickname || undefined,
-                sign: info.sign || undefined,
-                level: info.level,
-                follower: info.follower,
-                isOfficialAi: info.isOfficialAi,
-                noticeContent: info.noticeContent || undefined,
-              },
-            });
-          }
-          return info;
-        }
-        : undefined,
       reviewWithLlm: llmEnabled
         ? async (item) => {
           const platformLabel = item.platform === 'bilibili' ? 'B 站' : item.platform === 'douyin' ? '抖音' : '小红书';

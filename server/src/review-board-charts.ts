@@ -469,7 +469,7 @@ export const SHARED_BOARD_CSS = `
   }
   .works-list { margin: 4px 0 0; padding-left: 18px; font-size: 12.5px; color: var(--text-secondary); }
 
-  .stepper { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 6px; margin-bottom: 10px; }
+  .stepper { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; margin-bottom: 10px; }
   @media (max-width: 720px) { .stepper { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
   .step { padding: 7px 10px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface-subtle); font-size: 12px; }
   .step.done { border-color: rgba(22, 163, 74, 0.3); background: rgba(22, 163, 74, 0.055); }
