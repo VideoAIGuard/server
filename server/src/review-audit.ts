@@ -572,7 +572,9 @@ export function buildReviewBoardSnapshot(limit = 200): ReviewBoardSnapshot {
       if ((!existing.latestWorks || existing.latestWorks.length === 0) && record.submission.recentWorks?.length) {
         existing.latestWorks = record.submission.recentWorks;
       }
-      if (record.reporters !== undefined) existing.reporters = Math.max(existing.reporters, record.reporters);
+      if (existing.shared && record.reporters !== undefined) {
+        existing.reporters = Math.max(existing.reporters, record.reporters);
+      }
     }
   }
 

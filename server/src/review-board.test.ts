@@ -178,8 +178,25 @@ describe('公开看板 (/reviews) 与 Admin 运维后台 (/reviews/admin)', () =
     expect(dyAcc?.shared).toBe(false);
     expect(afterRemove.records[0].stage).toBe('manual_removed');
 
-    // 管理员直接排除「待第 2 人」等待中的账号，立即清空累计举报计数
+    // 管理员直接排除「待第 2 人」等待中的账号（即使此前已有 quorum_pending 历史流水），立即清空累计举报计数且不回弹
+    const pendingAudit = startReviewAudit({
+      platform: 'bilibili',
+      entryType: 'comment',
+      category: 'ai',
+      authorId: '990099',
+      reporterId: 'reporter-malicious-1',
+      submission: { commentText: '疑似误报评论' },
+    });
     recordCommentReporter('990099', 'reporter-malicious-1', 2, 'ai');
+    updateReviewAudit(pendingAudit, {
+      stage: 'quorum_pending',
+      label: '待第 2 人确认',
+      status: 'completed',
+      shared: false,
+      reason: 'quorum_pending',
+      reporters: 1,
+      threshold: 2,
+    });
     const dismissRes = await agent
       .post('/reviews/admin/api/accounts/dismiss')
       .send({ platform: 'bilibili', authorId: '990099', category: 'ai' });
@@ -189,6 +206,7 @@ describe('公开看板 (/reviews) 与 Admin 运维后台 (/reviews/admin)', () =
     const afterDismiss = buildReviewBoardSnapshot(50);
     const dismissedAcc = afterDismiss.accounts.find((a) => a.key === 'bilibili:990099');
     expect(dismissedAcc?.reporters).toBe(0);
+    expect(dismissedAcc?.latestStage).toBe('manual_dismissed');
     expect(afterDismiss.records[0].stage).toBe('manual_dismissed');
   });
 

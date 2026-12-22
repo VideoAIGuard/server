@@ -921,10 +921,16 @@ export function renderAdminBoardHtml(): string {
         const opts = [['ai','AI 账号/评论'],['ad','广告账号'],['scam','诈骗引流']].map(([v, l]) =>
           '<option value="' + v + '"' + (v === cat ? ' selected' : '') + '>' + l + '</option>'
         ).join('');
-        const isPending = Boolean(live && ((live.reporters || 0) > 0 || live.latestStage === 'quorum_pending'));
+        const liveStage = live?.latestStage;
+        const liveReporters = live?.reporters || 0;
+        const isPending = Boolean(live && liveStage !== 'manual_dismissed' && liveStage !== 'manual_removed' && (liveReporters > 0 || liveStage === 'quorum_pending'));
         const statusText = isPending
-          ? ('待第 2 人（' + (live.reporters || 0) + ' / ' + (live.threshold || 2) + '）')
-          : (live?.latestStage === 'manual_dismissed' ? '已排除' : '未入池');
+          ? ('待第 2 人（' + liveReporters + ' / ' + (live.threshold || 2) + '）')
+          : liveStage === 'manual_dismissed'
+            ? '已排除'
+            : liveStage === 'manual_removed'
+              ? '已移出'
+              : '未入池';
         const dismissBtn = isPending
           ? '<button class="btn btn-danger btn-sm" type="button" data-manual-action="dismiss" data-platform="' + esc(platform) + '" data-author-id="' + esc(authorId) + '" data-category="' + esc(cat) + '" data-name="' + esc(name) + '">直接排除</button>'
           : '';
@@ -1021,13 +1027,71 @@ export function renderAdminBoardHtml(): string {
         };
 
         if (state.subtab === 'records') {
-          const list = (records || []).filter((r) => matchItem(r, false));
-          el('reviewList').innerHTML = list.length ? list.map((record) => {
-            const sm = STAGE_META[record.stage] || { text: record.stage, cls: 'badge-muted' };
-            const running = record.status === 'in_progress';
-            const elapsed = running ? Date.now() - record.createdAt : (record.completedAt ? record.completedAt - record.createdAt : 0);
-            const acc = record.account || {};
-            const sub = record.submission || {};
+          // 按账号（platform:authorId）去重聚合，每个账号只显示一张最新状态卡片，合并历次时间线
+          const groupedMap = new Map();
+          for (const rec of (records || [])) {
+            const key = rec.platform + ':' + rec.authorId;
+            const prev = groupedMap.get(key);
+            if (!prev) {
+              groupedMap.set(key, {
+                latest: rec,
+                account: { ...(rec.account || {}) },
+                submission: { ...(rec.submission || {}) },
+                timelines: [...(rec.timeline || [])],
+                count: 1,
+                inProgress: rec.status === 'in_progress',
+                updatedAt: rec.updatedAt || rec.createdAt || 0,
+              });
+            } else {
+              prev.count += 1;
+              if (rec.status === 'in_progress') prev.inProgress = true;
+              if (!prev.account.nickname && rec.account?.nickname) prev.account.nickname = rec.account.nickname;
+              if (!prev.account.sign && rec.account?.sign) prev.account.sign = rec.account.sign;
+              if (prev.account.level == null && rec.account?.level != null) prev.account.level = rec.account.level;
+              if (prev.account.follower == null && rec.account?.follower != null) prev.account.follower = rec.account.follower;
+              if (!prev.account.isVideoOwner && rec.account?.isVideoOwner) prev.account.isVideoOwner = true;
+              if (!prev.account.isOfficialAi && rec.account?.isOfficialAi) prev.account.isOfficialAi = true;
+              if (!prev.submission.commentText && rec.submission?.commentText) prev.submission.commentText = rec.submission.commentText;
+              if ((!prev.submission.recentWorks || !prev.submission.recentWorks.length) && rec.submission?.recentWorks?.length) {
+                prev.submission.recentWorks = rec.submission.recentWorks;
+              }
+              if (rec.timeline?.length) prev.timelines.push(...rec.timeline);
+            }
+          }
+          const groupedList = Array.from(groupedMap.values())
+            .map((g) => {
+              const live = getLiveAccount(g.latest.platform, g.latest.authorId);
+              const effectiveStage = live?.shared ? 'approved_shared' : (live?.latestStage || g.latest.stage);
+              const effectiveCategory = live?.category || g.latest.category;
+              return {
+                ...g,
+                live,
+                effectiveStage,
+                effectiveCategory,
+                filterProxy: {
+                  platform: g.latest.platform,
+                  authorId: g.latest.authorId,
+                  category: effectiveCategory,
+                  entryType: g.latest.entryType,
+                  stage: effectiveStage,
+                  status: g.inProgress ? 'in_progress' : 'completed',
+                  account: g.account,
+                  submission: g.submission,
+                },
+              };
+            })
+            .filter((g) => matchItem(g.filterProxy, false))
+            .sort((a, b) => {
+              if (a.inProgress !== b.inProgress) return a.inProgress ? -1 : 1;
+              return b.updatedAt - a.updatedAt;
+            });
+
+          el('reviewList').innerHTML = groupedList.length ? groupedList.map((group) => {
+            const record = group.latest;
+            const sm = STAGE_META[group.effectiveStage] || { text: group.effectiveStage, cls: 'badge-muted' };
+            const running = group.inProgress;
+            const acc = group.account;
+            const sub = group.submission;
             const accMeta = [];
             if (acc.level !== undefined && acc.level !== null) accMeta.push('LV' + acc.level);
             if (acc.follower !== undefined && acc.follower !== null) accMeta.push('粉丝 ' + acc.follower);
@@ -1036,29 +1100,32 @@ export function renderAdminBoardHtml(): string {
             let contentHtml = '<div class="kv-line">无正文</div>';
             if (sub.commentText) contentHtml = '<div class="comment-body">' + esc(sub.commentText) + '</div>';
             else if (sub.recentWorks && sub.recentWorks.length) contentHtml = '<ul class="works-list">' + sub.recentWorks.map((w) => '<li>' + esc(w) + '</li>').join('') + '</ul>';
-            const stepsHtml = buildSteps(record).map((s) => '<div class="step ' + s.cls + '"><div class="step-name">' + esc(s.name) + '</div><div class="step-desc">' + esc(s.desc) + '</div></div>').join('');
-            const tlHtml = (record.timeline || []).map((t) => '<li><span class="timeline-time">' + formatTime(t.at) + '</span><strong>' + esc(t.label) + '</strong>' + (t.detail ? ' — ' + esc(t.detail) : '') + '</li>').join('');
+            const mergedRecord = { ...record, stage: group.effectiveStage, category: group.effectiveCategory };
+            const stepsHtml = buildSteps(mergedRecord).map((s) => '<div class="step ' + s.cls + '"><div class="step-name">' + esc(s.name) + '</div><div class="step-desc">' + esc(s.desc) + '</div></div>').join('');
+            const sortedTl = [...group.timelines].sort((a, b) => (a.at || 0) - (b.at || 0));
+            const tlHtml = sortedTl.map((t) => '<li><span class="timeline-time">' + formatTime(t.at) + '</span><strong>' + esc(t.label) + '</strong>' + (t.detail ? ' — ' + esc(t.detail) : '') + '</li>').join('');
             const hasNick = Boolean(acc.nickname && acc.nickname !== record.authorId);
             return '<div class="card ' + (running ? 'in-progress' : '') + '">'
               + '<div class="card-header"><div class="badges">'
                 + '<span class="badge ' + (PLATFORM_CLASS[record.platform] || '') + '">' + esc(PLATFORM_LABEL[record.platform] || record.platform) + '</span>'
                 + '<span class="badge badge-entry">' + esc(ENTRY_LABEL[record.entryType] || record.entryType) + '</span>'
-                + '<span class="badge ' + (CATEGORY_CLASS[record.category] || '') + '">' + esc(CATEGORY_LABEL[record.category] || record.category) + '</span>'
+                + '<span class="badge ' + (CATEGORY_CLASS[group.effectiveCategory] || '') + '">' + esc(CATEGORY_LABEL[group.effectiveCategory] || group.effectiveCategory) + '</span>'
                 + '<span class="badge ' + sm.cls + '">' + (running ? '<span class="pulse-dot"></span>' : '') + esc(sm.text) + '</span>'
-              + '</div><div class="meta-time">' + formatTime(record.createdAt) + ' · 耗时 ' + formatDuration(elapsed) + ' · ' + esc(record.reporterTag) + '</div></div>'
+                + (group.count > 1 ? '<span class="badge badge-muted">' + group.count + ' 次记录</span>' : '')
+              + '</div><div class="meta-time">更新于 ' + formatTime(group.updatedAt) + '</div></div>'
               + '<div class="card-grid">'
                 + '<div class="info-box"><div class="info-title"><span>被举报账号信息</span><a href="' + profileUrl(record.platform, record.authorId) + '" target="_blank" rel="noopener noreferrer">主页 ↗</a></div>'
                   + (hasNick ? '<div class="account-name">' + esc(acc.nickname) + '</div>' : '')
                   + '<div class="kv-line">ID：<span class="id-chip"><code title="' + esc(record.authorId) + '">' + esc(compactId(record.authorId, 24)) + '</code><button class="btn btn-ghost" type="button" data-copy-id="' + esc(record.authorId) + '">复制</button></span>' + (accMeta.length ? ' · ' + esc(accMeta.join(' · ')) : '') + '</div>'
                   + (acc.sign ? '<div class="kv-line">简介：' + esc(acc.sign) + '</div>' : '')
                 + '</div>'
-                + '<div class="info-box"><div class="info-title"><span>提交内容</span><span>' + (record.entryType === 'profile' ? '主页近期作品' : '评论 / 动作明细') + '</span></div>' + contentHtml + '</div>'
+                + '<div class="info-box"><div class="info-title"><span>最近提交内容</span><span>' + (sub.commentText ? '评论正文' : (sub.recentWorks && sub.recentWorks.length ? '主页近期作品' : '动作明细')) + '</span></div>' + contentHtml + '</div>'
               + '</div>'
               + '<div class="stepper">' + stepsHtml + '</div>'
-              + '<details class="timeline-box"' + (running ? ' open' : '') + '><summary>审核时间线（' + (record.timeline ? record.timeline.length : 0) + ' 个节点）</summary><ul class="timeline-list">' + tlHtml + '</ul></details>'
-              + renderManualBar(record.platform, record.authorId, record.category, acc.nickname)
+              + '<details class="timeline-box"' + (running ? ' open' : '') + '><summary>审核时间线（' + sortedTl.length + ' 个节点）</summary><ul class="timeline-list">' + tlHtml + '</ul></details>'
+              + renderManualBar(record.platform, record.authorId, group.effectiveCategory, acc.nickname)
             + '</div>';
-          }).join('') : '<div class="empty-state">暂无匹配的实时提交流水。</div>';
+          }).join('') : '<div class="empty-state">暂无匹配的审核账号。</div>';
         } else {
           const allAccounts = (accounts || []).filter((a) => matchItem(a, true));
           if (!allAccounts.length) {
