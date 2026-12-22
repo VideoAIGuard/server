@@ -17,6 +17,7 @@ import express from 'express';
 import { AI_SCRIPT_KV_PREFIX, kvGet, kvPut, initDb, listSharedAiCommentEntries, listSharedSocialCommentEntries } from './db';
 import { apiError, enrollment, protectedApi } from './api-access';
 import { postCommentReview, postOfficialAiAccountReview, postProfileReview, postSocialCommentReview } from './comment-review';
+import { createReviewBoardRouter } from './review-board-routes';
 import { parseSocialPlatform } from './comment-review-core';
 import { maybeCleanupRateLimit, checkRateLimit, RATE_LIMITS } from './rateLimit';
 import { AI_SCRIPT_LABEL_PREFIX, isValidCid, mergePartCache, PartCache, readLabelCache, selectVideoRecord } from './part-cache';
@@ -67,6 +68,9 @@ function errorResponse(res: express.Response, message: string, status = 400): vo
 app.get(['/', '/health'], (_req, res) => {
   res.json({ success: true, data: { service: 'videoadguard-cache-server', version: DATA_VERSION } });
 });
+
+// 后台 AI 审核实时监控面板（独立使用 REVIEW_BOARD_TOKEN 鉴权）
+app.use('/reviews', createReviewBoardRouter());
 
 // GET /api/cache/:bvid
 app.get('/api/cache/:bvid', (req, res) => {

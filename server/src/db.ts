@@ -17,6 +17,8 @@ export const AI_SCRIPT_KV_PREFIX = 'ai:';
 const AI_COMMENT_SHARED_PREFIX = 'comment-ai-reviewed:';
 const AI_COMMENT_VERDICT_PREFIX = 'comment-ai-verdict:';
 const AI_COMMENT_REPORTERS_PREFIX = 'comment-ai-reporters:';
+const REVIEW_AUDIT_PREFIX = 'review-audit:';
+const REVIEW_AUDIT_END = 'review-audit;';
 const API_NONCE_PREFIX = 'api-nonce:';
 
 let db: RootDatabase<string, string> | undefined;
@@ -212,6 +214,78 @@ export function listSharedSocialCommentEntries(platform: SocialCommentPlatform):
     });
   }
   return entries;
+}
+
+export interface SharedCommentStoredState {
+  authorId: string;
+  category: CommentBlockCategory;
+  source: string;
+}
+
+/** 读取指定平台已入共享池的完整记录（含入池通道来源，供实时审核看板展示）。 */
+export function listSharedCommentStates(
+  platform: 'bilibili' | SocialCommentPlatform,
+): SharedCommentStoredState[] {
+  const prefix = platform === 'bilibili' ? AI_COMMENT_SHARED_PREFIX : `social-comment-reviewed:${platform}:`;
+  const end = platform === 'bilibili' ? 'comment-ai-reviewed;' : `social-comment-reviewed:${platform};`;
+  const list: SharedCommentStoredState[] = [];
+  for (const { key, value } of getDb().getRange({ start: prefix, end })) {
+    list.push({
+      authorId: key.slice(prefix.length),
+      category: parseStoredCommentCategory(value),
+      source: value,
+    });
+  }
+  return list;
+}
+
+/** 读取指定平台所有已记录的独立举报人计数（含尚未达到 2 人阈值的待复核账号）。 */
+export function listCommentReporterCounts(
+  platform: 'bilibili' | SocialCommentPlatform,
+): Map<string, number> {
+  const prefix = platform === 'bilibili' ? AI_COMMENT_REPORTERS_PREFIX : `social-comment-reporters:${platform}:`;
+  const end = platform === 'bilibili' ? 'comment-ai-reporters;' : `social-comment-reporters:${platform};`;
+  const counts = new Map<string, number>();
+  for (const { key, value } of getDb().getRange({ start: prefix, end })) {
+    let reporters = 0;
+    try {
+      const parsed = JSON.parse(value);
+      if (Array.isArray(parsed)) reporters = parsed.length;
+    } catch {
+      reporters = 0;
+    }
+    if (reporters > 0) counts.set(key.slice(prefix.length), reporters);
+  }
+  return counts;
+}
+
+/** 写入或更新单条审核进度流水，并自动裁剪超出上限的最早记录。 */
+export function saveReviewAuditJson(id: string, payloadJson: string, maxRecords = 500): void {
+  const store = getDb();
+  store.transactionSync(() => {
+    store.putSync(REVIEW_AUDIT_PREFIX + id, payloadJson);
+    const keys = Array.from(store.getKeys({ start: REVIEW_AUDIT_PREFIX, end: REVIEW_AUDIT_END }));
+    if (keys.length > maxRecords) {
+      const excess = keys.length - maxRecords;
+      for (let i = 0; i < excess; i += 1) {
+        store.removeSync(keys[i]);
+      }
+    }
+  });
+}
+
+/** 按时间倒序读取最近持久化的审核进度流水。 */
+export function listReviewAuditJsons(limit = 300): string[] {
+  const results: string[] = [];
+  for (const { value } of getDb().getRange({
+    start: REVIEW_AUDIT_END,
+    end: REVIEW_AUDIT_PREFIX,
+    reverse: true,
+    limit,
+  })) {
+    results.push(value);
+  }
+  return results;
 }
 
 /** 测试用：关闭连接。 */
