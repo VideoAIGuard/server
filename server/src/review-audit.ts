@@ -7,10 +7,13 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import {
+  incrementReviewMetricBuckets,
   listCommentReporterCounts,
   listReviewAuditJsons,
+  listReviewMetricBuckets,
   listSharedCommentStates,
   saveReviewAuditJson,
+  type ReviewMetricBucket,
 } from './db';
 import {
   isLlmReviewConfigured,
@@ -19,6 +22,7 @@ import {
   type WhitelistReason,
 } from './comment-review-core';
 import { getEnvReviewModelConfig } from './comment-review-model';
+import { getEffectiveQuorumThreshold } from './runtime-config';
 
 export type ReviewEntryType = 'comment' | 'profile' | 'official' | 'manual';
 
@@ -139,15 +143,106 @@ export interface ReviewBoardSummary {
   };
 }
 
+export interface ReviewAnalytics {
+  hourly24: ReviewMetricBucket[];
+  daily14: ReviewMetricBucket[];
+  sharedByChannel: {
+    llm: number;
+    quorum: number;
+    bili_official: number;
+    manual: number;
+    other: number;
+  };
+  recentByEntry: {
+    comment: number;
+    profile: number;
+    official: number;
+    manual: number;
+  };
+  llmStats: {
+    invocations: number;
+    approved: number;
+    avgLatencyMs: number;
+    p95LatencyMs: number;
+  };
+}
+
 export interface ReviewBoardSnapshot {
   summary: ReviewBoardSummary;
+  analytics: ReviewAnalytics;
   records: ReviewAuditRecord[];
   accounts: ReviewAccountSummary[];
 }
 
+export interface PublicReviewRecord {
+  id: string;
+  platform: ProfileReviewPlatform;
+  entryType: ReviewEntryType;
+  category: CommentBlockCategory;
+  authorId: string;
+  profileUrl: string;
+  account: {
+    nickname?: string;
+    level?: number | null;
+    follower?: number | null;
+    isOfficialAi?: boolean;
+  };
+  stage: ReviewAuditStage;
+  status: 'in_progress' | 'completed';
+  shared: boolean;
+  reason?: string;
+  reporters?: number;
+  threshold?: number;
+  llmDurationMs?: number;
+  createdAt: number;
+  updatedAt: number;
+  completedAt?: number;
+}
+
+export interface PublicReviewBoardSnapshot {
+  summary: Omit<ReviewBoardSummary, 'llmModel'> & { llmActive: boolean };
+  analytics: ReviewAnalytics;
+  records: PublicReviewRecord[];
+  accounts: Array<{
+    key: string;
+    platform: ProfileReviewPlatform;
+    authorId: string;
+    profileUrl: string;
+    nickname: string;
+    level?: number | null;
+    follower?: number | null;
+    isOfficialAi?: boolean;
+    category: CommentBlockCategory;
+    shared: boolean;
+    sharedSource?: string;
+    reporters: number;
+    threshold: number;
+    inProgress: boolean;
+    latestStage: ReviewAuditStage;
+    updatedAt?: number;
+    historicalOnly?: boolean;
+  }>;
+}
+
 const MAX_AUDIT_RECORDS = 500;
-const QUORUM_THRESHOLD = 2;
 const PLATFORMS: readonly ProfileReviewPlatform[] = ['bilibili', 'douyin', 'xiaohongshu'];
+
+function formatBucketKeys(ts: number): { hourBucket: string; dayBucket: string } {
+  const d = new Date(ts);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const dayBucket = `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}`;
+  const hourBucket = `${dayBucket}T${pad(d.getUTCHours())}`;
+  return { hourBucket, dayBucket };
+}
+
+function recordMetricDelta(ts: number, delta: Partial<Omit<ReviewMetricBucket, 'bucket'>>): void {
+  try {
+    const { hourBucket, dayBucket } = formatBucketKeys(ts);
+    incrementReviewMetricBuckets(hourBucket, dayBucket, delta);
+  } catch {
+    // 统计桶写入失败不影响主流程
+  }
+}
 
 const emitter = new EventEmitter();
 emitter.setMaxListeners(100);
@@ -207,7 +302,7 @@ export function startReviewAudit(input: {
     stage: 'received',
     status: 'in_progress',
     shared: false,
-    threshold: QUORUM_THRESHOLD,
+    threshold: getEffectiveQuorumThreshold(),
     llm: {
       enabled: llmEnabled,
       model: llmEnabled ? modelConfig.model?.trim() : undefined,
@@ -228,6 +323,7 @@ export function startReviewAudit(input: {
     ],
   };
   activeRecords.set(record.id, record);
+  recordMetricDelta(now, { submitted: 1 });
   persistAndBroadcast(record);
   return record;
 }
@@ -278,6 +374,12 @@ export function updateReviewAudit(
   if (patch.status === 'completed') {
     record.completedAt = now;
     activeRecords.delete(record.id);
+    if (record.stage === 'approved_shared') recordMetricDelta(now, { approved: 1 });
+    else if (record.stage === 'quorum_pending') recordMetricDelta(now, { pending: 1 });
+    else if (record.stage === 'whitelisted') recordMetricDelta(now, { whitelisted: 1 });
+    else if (record.stage === 'failed' || record.stage === 'unverified' || record.stage === 'unavailable') {
+      recordMetricDelta(now, { failed: 1 });
+    }
   }
   if (patch.stage && patch.label) {
     record.timeline.push({
@@ -328,7 +430,7 @@ export function recordManualReviewAction(input: {
     status: 'completed',
     shared: input.action === 'approve',
     reason: input.action === 'approve' ? 'manual' : 'manual_removed',
-    threshold: QUORUM_THRESHOLD,
+    threshold: getEffectiveQuorumThreshold(),
     llm: {
       enabled: llmEnabled,
       model: llmEnabled ? modelConfig.model?.trim() : undefined,
@@ -345,6 +447,7 @@ export function recordManualReviewAction(input: {
       },
     ],
   };
+  recordMetricDelta(now, input.action === 'approve' ? { submitted: 1, approved: 1 } : { removed: 1 });
   persistAndBroadcast(record);
   return record;
 }
@@ -393,11 +496,19 @@ export function buildReviewBoardSnapshot(limit = 200): ReviewBoardSnapshot {
     xiaohongshu: listCommentReporterCounts('xiaohongshu'),
   };
 
+  const threshold = getEffectiveQuorumThreshold();
   const byCategory: Record<CommentBlockCategory, number> = { ai: 0, ad: 0, scam: 0 };
+  const sharedByChannel = { llm: 0, quorum: 0, bili_official: 0, manual: 0, other: 0 };
   const sharedLookup = new Map<string, { category: CommentBlockCategory; source: string }>();
   for (const platform of PLATFORMS) {
     for (const item of sharedByPlatform[platform]) {
       byCategory[item.category] += 1;
+      const head = item.source.split(':')[0];
+      if (head === 'llm') sharedByChannel.llm += 1;
+      else if (head === 'quorum') sharedByChannel.quorum += 1;
+      else if (head === 'bili_official') sharedByChannel.bili_official += 1;
+      else if (head === 'manual') sharedByChannel.manual += 1;
+      else sharedByChannel.other += 1;
       sharedLookup.set(`${platform}:${item.authorId}`, {
         category: item.category,
         source: item.source,
@@ -428,7 +539,7 @@ export function buildReviewBoardSnapshot(limit = 200): ReviewBoardSnapshot {
         shared: Boolean(sharedEntry),
         sharedSource: sharedEntry?.source,
         reporters: sharedEntry ? Math.max(liveReporters, record.reporters ?? 0) : liveReporters,
-        threshold: record.threshold ?? QUORUM_THRESHOLD,
+        threshold: record.threshold ?? threshold,
         submissionCount: 1,
         inProgress: record.status === 'in_progress',
         latestStage: record.stage,
@@ -471,7 +582,7 @@ export function buildReviewBoardSnapshot(limit = 200): ReviewBoardSnapshot {
         shared: Boolean(sharedEntry),
         sharedSource: sharedEntry?.source,
         reporters,
-        threshold: QUORUM_THRESHOLD,
+        threshold,
         submissionCount: reporters,
         inProgress: false,
         latestStage: sharedEntry ? 'approved_shared' : 'quorum_pending',
@@ -497,7 +608,7 @@ export function buildReviewBoardSnapshot(limit = 200): ReviewBoardSnapshot {
         shared: true,
         sharedSource: item.source,
         reporters: reporterCountsByPlatform[platform].get(item.authorId) ?? 0,
-        threshold: QUORUM_THRESHOLD,
+        threshold,
         submissionCount: 0,
         inProgress: false,
         latestStage: 'approved_shared',
@@ -518,9 +629,57 @@ export function buildReviewBoardSnapshot(limit = 200): ReviewBoardSnapshot {
 
   const pendingQuorumAccounts = accounts.filter(a => !a.shared && a.latestStage === 'quorum_pending').length;
 
+  // 补齐连续 24 小时与 14 天时间轴，保证无数据时段平实呈现 0 值
+  const now = Date.now();
+  const storedHours = new Map(listReviewMetricBuckets('hour', 48).map((b) => [b.bucket, b]));
+  const hourly24: ReviewMetricBucket[] = [];
+  for (let i = 23; i >= 0; i -= 1) {
+    const { hourBucket } = formatBucketKeys(now - i * 3600_000);
+    hourly24.push(storedHours.get(hourBucket) ?? {
+      bucket: hourBucket,
+      submitted: 0,
+      approved: 0,
+      pending: 0,
+      whitelisted: 0,
+      failed: 0,
+      removed: 0,
+    });
+  }
+
+  const storedDays = new Map(listReviewMetricBuckets('day', 30).map((b) => [b.bucket, b]));
+  const daily14: ReviewMetricBucket[] = [];
+  for (let i = 13; i >= 0; i -= 1) {
+    const { dayBucket } = formatBucketKeys(now - i * 86_400_000);
+    daily14.push(storedDays.get(dayBucket) ?? {
+      bucket: dayBucket,
+      submitted: 0,
+      approved: 0,
+      pending: 0,
+      whitelisted: 0,
+      failed: 0,
+      removed: 0,
+    });
+  }
+
+  const recentByEntry = { comment: 0, profile: 0, official: 0, manual: 0 };
+  const latencies: number[] = [];
+  let llmApproved = 0;
+  for (const record of records) {
+    recentByEntry[record.entryType] += 1;
+    if (typeof record.llm.durationMs === 'number') latencies.push(record.llm.durationMs);
+    if (record.llm.approved === true) llmApproved += 1;
+  }
+  latencies.sort((a, b) => a - b);
+  const avgLatencyMs = latencies.length
+    ? Math.round(latencies.reduce((sum, n) => sum + n, 0) / latencies.length)
+    : 0;
+  const p95LatencyMs = latencies.length
+    ? latencies[Math.min(latencies.length - 1, Math.floor(latencies.length * 0.95))]
+    : 0;
+
   return {
     summary: {
-      serverTime: Date.now(),
+      serverTime: now,
       llmEnabled,
       llmModel: llmEnabled ? modelConfig.model?.trim() : undefined,
       inProgressCount: activeRecords.size,
@@ -534,8 +693,76 @@ export function buildReviewBoardSnapshot(limit = 200): ReviewBoardSnapshot {
         byCategory,
       },
     },
+    analytics: {
+      hourly24,
+      daily14,
+      sharedByChannel,
+      recentByEntry,
+      llmStats: {
+        invocations: latencies.length,
+        approved: llmApproved,
+        avgLatencyMs,
+        p95LatencyMs,
+      },
+    },
     records,
     accounts,
+  };
+}
+
+/** 构造面向公开展示页的脱敏只读快照（隐藏提交人指纹、内部报错与原始敏感上下文）。 */
+export function buildPublicReviewBoardSnapshot(limit = 120): PublicReviewBoardSnapshot {
+  const full = buildReviewBoardSnapshot(limit);
+  const { llmModel: _omit, ...publicSummaryBase } = full.summary;
+  return {
+    summary: {
+      ...publicSummaryBase,
+      llmActive: full.summary.llmEnabled,
+    },
+    analytics: full.analytics,
+    records: full.records.map((r) => ({
+      id: r.id,
+      platform: r.platform,
+      entryType: r.entryType,
+      category: r.category,
+      authorId: r.authorId,
+      profileUrl: buildAccountProfileUrl(r.platform, r.authorId),
+      account: {
+        nickname: r.account.nickname,
+        level: r.account.level,
+        follower: r.account.follower,
+        isOfficialAi: r.account.isOfficialAi,
+      },
+      stage: r.stage,
+      status: r.status,
+      shared: r.shared,
+      reason: r.reason === 'error' ? undefined : r.reason,
+      reporters: r.reporters,
+      threshold: r.threshold,
+      llmDurationMs: r.llm.durationMs,
+      createdAt: r.createdAt,
+      updatedAt: r.updatedAt,
+      completedAt: r.completedAt,
+    })),
+    accounts: full.accounts.map((a) => ({
+      key: a.key,
+      platform: a.platform,
+      authorId: a.authorId,
+      profileUrl: a.profileUrl,
+      nickname: a.nickname,
+      level: a.level,
+      follower: a.follower,
+      isOfficialAi: a.isOfficialAi,
+      category: a.category,
+      shared: a.shared,
+      sharedSource: a.sharedSource,
+      reporters: a.reporters,
+      threshold: a.threshold,
+      inProgress: a.inProgress,
+      latestStage: a.latestStage,
+      updatedAt: a.updatedAt,
+      historicalOnly: a.historicalOnly,
+    })),
   };
 }
 

@@ -18,6 +18,8 @@ import {
   type VerifiedComment,
 } from './comment-review-core';
 
+import { getEffectiveReviewModelConfig } from './runtime-config';
+
 export {
   SYSTEM_PROMPT,
   buildReviewPayload,
@@ -29,14 +31,56 @@ export {
   type VerifiedComment,
 };
 
-/** 读取服务端环境变量中的评论复核模型配置。 */
+/** 读取当前生效的评论复核模型配置（支持 LMDB 运行时覆写 -> .env -> 默认值三层优先级）。 */
 export function getEnvReviewModelConfig(): CommentReviewModelConfig {
-  return {
-    baseUrl: process.env.MINIMAX_BASE_URL,
-    apiKey: process.env.MINIMAX_API_KEY,
-    model: process.env.MINIMAX_MODEL,
-    effort: process.env.COMMENT_REVIEW_EFFORT,
-  };
+  return getEffectiveReviewModelConfig();
+}
+
+/** 供运维面板主动探测当前生效的大模型接口连通性与响应耗时（真实请求，无模拟）。 */
+export async function testReviewModelConnectivity(): Promise<{
+  ok: boolean;
+  model?: string;
+  baseUrl?: string;
+  latencyMs: number;
+  error?: string;
+}> {
+  const startedAt = Date.now();
+  try {
+    const { baseUrl, apiKey, model } = validateModelConfig(getEnvReviewModelConfig());
+    const client = new Anthropic({
+      apiKey,
+      baseURL: baseUrl,
+      timeout: 15_000,
+      maxRetries: 0,
+    });
+    const response = await client.messages.create(
+      {
+        model,
+        max_tokens: 16,
+        messages: [{ role: 'user', content: 'Reply OK' }],
+      },
+      { signal: AbortSignal.timeout(15_000) },
+    );
+    const hasText = response.content.some((block) => block.type === 'text' && block.text.trim().length > 0);
+    return {
+      ok: hasText,
+      model,
+      baseUrl,
+      latencyMs: Date.now() - startedAt,
+      error: hasText ? undefined : '模型未返回文本内容',
+    };
+  } catch (error) {
+    const message = error instanceof Anthropic.APIError
+      ? `HTTP ${error.status ?? 'unknown'} (${error.name}): ${error.message}`
+      : error instanceof Error
+        ? error.message
+        : '未知错误';
+    return {
+      ok: false,
+      latencyMs: Date.now() - startedAt,
+      error: message.slice(0, 200),
+    };
+  }
 }
 
 async function invokeAnthropicReview(systemPrompt: string, userContent: string): Promise<boolean> {

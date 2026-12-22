@@ -39,18 +39,30 @@ import {
   type SocialCommentPlatform,
 } from './comment-review-core';
 import { getEnvReviewModelConfig, reviewComment, reviewProfile, reviewSocialComment } from './comment-review-model';
+import { pushOpsLog, setReviewQueueDepth } from './ops-metrics';
 import { startReviewAudit, updateReviewAudit, type ReviewAuditRecord } from './review-audit';
+import {
+  getEffectiveBilibiliCookie,
+  getEffectiveMaxConcurrent,
+  getEffectiveQuorumThreshold,
+  getEffectiveRateLimitMax,
+} from './runtime-config';
 
 export { extractVerifiedComment, parseBilibiliLevel, type BilibiliReply };
 
-const MAX_CONCURRENT = 2;
 const reviewInFlight = new Map<string, Promise<DualChannelReviewResult>>();
 const officialInFlight = new Map<string, Promise<OfficialAiReviewResult>>();
+
+function syncQueueMetrics(): void {
+  setReviewQueueDepth(reviewInFlight.size, officialInFlight.size);
+}
 
 const lmdbStore: CommentReviewStore = {
   isShared: (uid) => isSharedAiCommentUid(uid),
   publishUid: (uid, source) => publishSharedAiCommentUid(uid, source),
-  recordReporter: (uid, reporterId, threshold, category) => recordCommentReporter(uid, reporterId, threshold, category),
+  recordReporter: (uid, reporterId, _threshold, category) => (
+    recordCommentReporter(uid, reporterId, getEffectiveQuorumThreshold(), category)
+  ),
   readVerdict: (key) => readCommentVerdict(key),
   saveVerdict: (key, uid, approved, category) => saveCommentVerdict(key, uid, approved, category),
 };
@@ -60,14 +72,15 @@ function wrapStoreWithAudit(store: CommentReviewStore, audit: ReviewAuditRecord)
   return {
     isShared: (uid) => store.isShared(uid),
     publishUid: (uid, source, category) => store.publishUid(uid, source, category),
-    recordReporter: async (uid, reporterId, threshold, category) => {
-      const result = await store.recordReporter(uid, reporterId, threshold, category);
+    recordReporter: async (uid, reporterId, _threshold, category) => {
+      const effectiveThreshold = getEffectiveQuorumThreshold();
+      const result = await store.recordReporter(uid, reporterId, effectiveThreshold, category);
       updateReviewAudit(audit, {
         stage: 'checking_quorum',
         label: '独立举报人计数完成',
-        detail: `当前已累计 ${result.reporters} / ${threshold} 位独立用户举报`,
+        detail: `当前已累计 ${result.reporters} / ${effectiveThreshold} 位独立用户举报`,
         reporters: result.reporters,
-        threshold,
+        threshold: effectiveThreshold,
       });
       return result;
     },
@@ -172,7 +185,7 @@ export async function postCommentReview(req: Request, res: Response): Promise<vo
   const report = parseCommentReport(req.body);
   if (!report) return apiError(res, 400, '需要有效的视频编号、评论编号、作者 UID、评论原文与合法分类');
   const reporterId = String(res.locals.installId || '');
-  if (!checkRateLimit(`comment:install:${reporterId}`, { max: 10, windowMs: 60_000 })) {
+  if (!checkRateLimit(`comment:install:${reporterId}`, { max: getEffectiveRateLimitMax(), windowMs: 60_000 })) {
     return apiError(res, 429, '举报过于频繁');
   }
 
@@ -182,9 +195,10 @@ export async function postCommentReview(req: Request, res: Response): Promise<vo
 
   let job = reviewInFlight.get(inFlightKey);
   if (!job) {
-    if (reviewInFlight.size >= MAX_CONCURRENT) return apiError(res, 429, '复核繁忙，请稍后重试');
+    if (reviewInFlight.size >= getEffectiveMaxConcurrent()) return apiError(res, 429, '复核繁忙，请稍后重试');
     const llmConfig = getEnvReviewModelConfig();
     const llmEnabled = isLlmReviewConfigured(llmConfig);
+    const biliCookie = getEffectiveBilibiliCookie();
     const audit = startReviewAudit({
       platform: 'bilibili',
       entryType: 'comment',
@@ -210,7 +224,7 @@ export async function postCommentReview(req: Request, res: Response): Promise<vo
           label: '向 B 站核验评论原文与账号信息',
           detail: `视频 aid ${item.aid} · 评论 ${item.replyId}`,
         });
-        const verified = await fetchVerifiedBilibiliComment(item, process.env.BILIBILI_REVIEW_COOKIE);
+        const verified = await fetchVerifiedBilibiliComment(item, biliCookie);
         if (verified) {
           updateReviewAudit(audit, {
             account: {
@@ -234,7 +248,7 @@ export async function postCommentReview(req: Request, res: Response): Promise<vo
           stage: 'checking_official',
           label: '检查 B 站官方 AI 账号标识',
         });
-        const info = await fetchBilibiliSpaceAccountInfo(uid, AbortSignal.timeout(6_000), process.env.BILIBILI_REVIEW_COOKIE);
+        const info = await fetchBilibiliSpaceAccountInfo(uid, AbortSignal.timeout(6_000), biliCookie);
         if (info) {
           updateReviewAudit(audit, {
             account: {
@@ -275,10 +289,15 @@ export async function postCommentReview(req: Request, res: Response): Promise<vo
       })
       .catch((error) => {
         failAudit(audit, error);
+        pushOpsLog('warn', 'review:bilibili', `UID ${report.uid} 评论复核失败: ${error instanceof Error ? error.message : '未知错误'}`);
         throw error;
       })
-      .finally(() => reviewInFlight.delete(inFlightKey));
+      .finally(() => {
+        reviewInFlight.delete(inFlightKey);
+        syncQueueMetrics();
+      });
     reviewInFlight.set(inFlightKey, job);
+    syncQueueMetrics();
   }
 
   try {
@@ -320,13 +339,14 @@ export async function postOfficialAiAccountReview(req: Request, res: Response): 
   const report = parseOfficialAiAccountReport(req.body);
   if (!report) return apiError(res, 400, '需要有效的作者 UID');
   const reporterId = String(res.locals.installId || '');
-  if (!checkRateLimit(`comment:official:install:${reporterId}`, { max: 10, windowMs: 60_000 })) {
+  if (!checkRateLimit(`comment:official:install:${reporterId}`, { max: getEffectiveRateLimitMax(), windowMs: 60_000 })) {
     return apiError(res, 429, '官方标识上报过于频繁');
   }
 
   let job = officialInFlight.get(report.uid);
   if (!job) {
-    if (officialInFlight.size >= MAX_CONCURRENT) return apiError(res, 429, '复核繁忙，请稍后重试');
+    if (officialInFlight.size >= getEffectiveMaxConcurrent()) return apiError(res, 429, '复核繁忙，请稍后重试');
+    const biliCookie = getEffectiveBilibiliCookie();
     const audit = startReviewAudit({
       platform: 'bilibili',
       entryType: 'official',
@@ -346,7 +366,7 @@ export async function postOfficialAiAccountReview(req: Request, res: Response): 
         const info = await fetchBilibiliSpaceAccountInfo(
           uid,
           AbortSignal.timeout(6_000),
-          process.env.BILIBILI_REVIEW_COOKIE,
+          biliCookie,
         );
         if (info) {
           updateReviewAudit(audit, {
@@ -408,10 +428,15 @@ export async function postOfficialAiAccountReview(req: Request, res: Response): 
       })
       .catch((error) => {
         failAudit(audit, error);
+        pushOpsLog('warn', 'review:official', `UID ${report.uid} 官方标识复核失败: ${error instanceof Error ? error.message : '未知错误'}`);
         throw error;
       })
-      .finally(() => officialInFlight.delete(report.uid));
+      .finally(() => {
+        officialInFlight.delete(report.uid);
+        syncQueueMetrics();
+      });
     officialInFlight.set(report.uid, job);
+    syncQueueMetrics();
   }
 
   try {
@@ -451,7 +476,7 @@ export async function postSocialCommentReview(
   const report = parseSocialCommentReport(platform, req.body);
   if (!report) return apiError(res, 400, '需要有效的作品编号、作者标识、评论原文与合法分类');
   const reporterId = String(res.locals.installId || '');
-  if (!checkRateLimit(`comment:social:${platform}:install:${reporterId}`, { max: 10, windowMs: 60_000 })) {
+  if (!checkRateLimit(`comment:social:${platform}:install:${reporterId}`, { max: getEffectiveRateLimitMax(), windowMs: 60_000 })) {
     return apiError(res, 429, '举报过于频繁');
   }
 
@@ -461,7 +486,7 @@ export async function postSocialCommentReview(
 
   let job = reviewInFlight.get(inFlightKey);
   if (!job) {
-    if (reviewInFlight.size >= MAX_CONCURRENT) return apiError(res, 429, '复核繁忙，请稍后重试');
+    if (reviewInFlight.size >= getEffectiveMaxConcurrent()) return apiError(res, 429, '复核繁忙，请稍后重试');
     const llmConfig = getEnvReviewModelConfig();
     const llmEnabled = isLlmReviewConfigured(llmConfig);
     const audit = startReviewAudit({
@@ -514,10 +539,15 @@ export async function postSocialCommentReview(
       })
       .catch((error) => {
         failAudit(audit, error);
+        pushOpsLog('warn', `review:${platform}`, `评论复核失败: ${error instanceof Error ? error.message : '未知错误'}`);
         throw error;
       })
-      .finally(() => reviewInFlight.delete(inFlightKey));
+      .finally(() => {
+        reviewInFlight.delete(inFlightKey);
+        syncQueueMetrics();
+      });
     reviewInFlight.set(inFlightKey, job);
+    syncQueueMetrics();
   }
 
   try {
@@ -559,7 +589,7 @@ export async function postProfileReview(req: Request, res: Response): Promise<vo
   const report = parseProfileReport(req.body);
   if (!report) return apiError(res, 400, '需要有效的平台、作者标识、分类与主页画像信息');
   const reporterId = String(res.locals.installId || '');
-  if (!checkRateLimit(`profile:${report.platform}:install:${reporterId}`, { max: 10, windowMs: 60_000 })) {
+  if (!checkRateLimit(`profile:${report.platform}:install:${reporterId}`, { max: getEffectiveRateLimitMax(), windowMs: 60_000 })) {
     return apiError(res, 429, '举报过于频繁');
   }
 
@@ -573,9 +603,10 @@ export async function postProfileReview(req: Request, res: Response): Promise<vo
 
   let job = reviewInFlight.get(inFlightKey);
   if (!job) {
-    if (reviewInFlight.size >= MAX_CONCURRENT) return apiError(res, 429, '复核繁忙，请稍后重试');
+    if (reviewInFlight.size >= getEffectiveMaxConcurrent()) return apiError(res, 429, '复核繁忙，请稍后重试');
     const llmConfig = getEnvReviewModelConfig();
     const llmEnabled = isLlmReviewConfigured(llmConfig);
+    const biliCookie = getEffectiveBilibiliCookie();
     const audit = startReviewAudit({
       platform: report.platform,
       entryType: 'profile',
@@ -608,7 +639,7 @@ export async function postProfileReview(req: Request, res: Response): Promise<vo
             label: '向 B 站回查空间权威画像与白名单字段',
             detail: `UID ${uid}`,
           });
-          const info = await fetchBilibiliSpaceAccountInfo(uid, AbortSignal.timeout(6_000), process.env.BILIBILI_REVIEW_COOKIE);
+          const info = await fetchBilibiliSpaceAccountInfo(uid, AbortSignal.timeout(6_000), biliCookie);
           if (info) {
             updateReviewAudit(audit, {
               account: {
@@ -651,10 +682,15 @@ export async function postProfileReview(req: Request, res: Response): Promise<vo
       })
       .catch((error) => {
         failAudit(audit, error);
+        pushOpsLog('warn', `profile:${report.platform}`, `主页复核失败: ${error instanceof Error ? error.message : '未知错误'}`);
         throw error;
       })
-      .finally(() => reviewInFlight.delete(inFlightKey));
+      .finally(() => {
+        reviewInFlight.delete(inFlightKey);
+        syncQueueMetrics();
+      });
     reviewInFlight.set(inFlightKey, job);
+    syncQueueMetrics();
   }
 
   try {

@@ -1,6 +1,7 @@
 /** LMDB 缓存：直接用视频键查找 JSON 字符串，与 Worker 共用记录格式。 */
 
 import { open, type RootDatabase } from 'lmdb';
+import { statSync } from 'node:fs';
 import { join } from 'node:path';
 import {
   parseStoredCommentCategory,
@@ -19,9 +20,16 @@ const AI_COMMENT_VERDICT_PREFIX = 'comment-ai-verdict:';
 const AI_COMMENT_REPORTERS_PREFIX = 'comment-ai-reporters:';
 const REVIEW_AUDIT_PREFIX = 'review-audit:';
 const REVIEW_AUDIT_END = 'review-audit;';
+const REVIEW_METRICS_HOUR_PREFIX = 'review-metrics:hour:';
+const REVIEW_METRICS_HOUR_END = 'review-metrics:hour;';
+const REVIEW_METRICS_DAY_PREFIX = 'review-metrics:day:';
+const REVIEW_METRICS_DAY_END = 'review-metrics:day;';
+const RUNTIME_CONFIG_PREFIX = 'runtime-config:';
+const RUNTIME_CONFIG_END = 'runtime-config;';
 const API_NONCE_PREFIX = 'api-nonce:';
 
 let db: RootDatabase<string, string> | undefined;
+let activeDbPath = DB_PATH;
 
 /** 运行时和迁移脚本按相同的目录结构和编码打开 LMDB。 */
 export function openCacheDb(path: string): RootDatabase<string, string> {
@@ -30,7 +38,19 @@ export function openCacheDb(path: string): RootDatabase<string, string> {
 
 /** 启动时打开数据库，同一进程复用一个连接。 */
 export function initDb(dbPath = DB_PATH): RootDatabase<string, string> {
-  return db ??= openCacheDb(dbPath);
+  if (!db) {
+    activeDbPath = dbPath;
+    db = openCacheDb(dbPath);
+  }
+  return db;
+}
+
+export function getActiveDbPath(): string {
+  return activeDbPath;
+}
+
+export function isDbInitialized(): boolean {
+  return db !== undefined;
 }
 
 function getDb(): RootDatabase<string, string> {
@@ -318,6 +338,168 @@ export function listReviewAuditJsons(limit = 300): string[] {
     results.push(value);
   }
   return results;
+}
+
+export interface ReviewMetricBucket {
+  bucket: string;
+  submitted: number;
+  approved: number;
+  pending: number;
+  whitelisted: number;
+  failed: number;
+  removed: number;
+}
+
+/** 原子累加小时与天级审核趋势统计桶，供公开看板与管理面板绘制平滑曲线。 */
+export function incrementReviewMetricBuckets(
+  hourBucket: string,
+  dayBucket: string,
+  delta: Partial<Omit<ReviewMetricBucket, 'bucket'>>,
+): void {
+  const store = getDb();
+  const apply = (prefix: string, bucket: string, end: string, maxKeep: number) => {
+    const key = prefix + bucket;
+    const raw = store.get(key);
+    let current: ReviewMetricBucket = {
+      bucket,
+      submitted: 0,
+      approved: 0,
+      pending: 0,
+      whitelisted: 0,
+      failed: 0,
+      removed: 0,
+    };
+    if (raw) {
+      try {
+        current = { ...current, ...(JSON.parse(raw) as Partial<ReviewMetricBucket>), bucket };
+      } catch {
+        // 损坏桶重置
+      }
+    }
+    current.submitted += delta.submitted ?? 0;
+    current.approved += delta.approved ?? 0;
+    current.pending += delta.pending ?? 0;
+    current.whitelisted += delta.whitelisted ?? 0;
+    current.failed += delta.failed ?? 0;
+    current.removed += delta.removed ?? 0;
+    store.putSync(key, JSON.stringify(current));
+
+    const keys = Array.from(store.getKeys({ start: prefix, end }));
+    if (keys.length > maxKeep) {
+      for (let i = 0; i < keys.length - maxKeep; i += 1) {
+        store.removeSync(keys[i]);
+      }
+    }
+  };
+  store.transactionSync(() => {
+    apply(REVIEW_METRICS_HOUR_PREFIX, hourBucket, REVIEW_METRICS_HOUR_END, 168);
+    apply(REVIEW_METRICS_DAY_PREFIX, dayBucket, REVIEW_METRICS_DAY_END, 60);
+  });
+}
+
+/** 读取按时间升序排列的小时或天级统计桶。 */
+export function listReviewMetricBuckets(kind: 'hour' | 'day', limit = 48): ReviewMetricBucket[] {
+  const prefix = kind === 'hour' ? REVIEW_METRICS_HOUR_PREFIX : REVIEW_METRICS_DAY_PREFIX;
+  const end = kind === 'hour' ? REVIEW_METRICS_HOUR_END : REVIEW_METRICS_DAY_END;
+  const items: ReviewMetricBucket[] = [];
+  for (const { value } of getDb().getRange({ start: end, end: prefix, reverse: true, limit })) {
+    try {
+      const parsed = JSON.parse(value) as ReviewMetricBucket;
+      if (parsed?.bucket) items.push(parsed);
+    } catch {
+      // 跳过损坏桶
+    }
+  }
+  return items.reverse();
+}
+
+/** 读取 LMDB 运行时环境变量覆写层（Layer 3）。 */
+export function getRuntimeConfigOverride(key: string): string | undefined {
+  if (!db) return undefined;
+  const value = db.get(RUNTIME_CONFIG_PREFIX + key);
+  return value === undefined ? undefined : value;
+}
+
+/** 写入单条运行时配置覆写（Layer 3）。 */
+export function setRuntimeConfigOverride(key: string, value: string): void {
+  kvPut(RUNTIME_CONFIG_PREFIX + key, value);
+}
+
+/** 删除单条运行时配置覆写，使其回退至 .env 或代码默认值。 */
+export function deleteRuntimeConfigOverride(key: string): boolean {
+  const store = getDb();
+  const fullKey = RUNTIME_CONFIG_PREFIX + key;
+  return store.transactionSync(() => {
+    const existed = store.get(fullKey) !== undefined;
+    if (existed) store.removeSync(fullKey);
+    return existed;
+  });
+}
+
+/** 列出全部运行时配置覆写。 */
+export function listRuntimeConfigOverrides(): Record<string, string> {
+  if (!db) return {};
+  const result: Record<string, string> = {};
+  for (const { key, value } of db.getRange({ start: RUNTIME_CONFIG_PREFIX, end: RUNTIME_CONFIG_END })) {
+    result[key.slice(RUNTIME_CONFIG_PREFIX.length)] = value;
+  }
+  return result;
+}
+
+export interface DbInventoryStats {
+  dbPath: string;
+  diskBytes: number;
+  totalKeys: number;
+  videoAdCache: number;
+  aiScriptCache: number;
+  aiScriptLabels: number;
+  installedClients: number;
+  reviewAudits: number;
+  runtimeOverrides: number;
+  sharedBilibili: number;
+  sharedDouyin: number;
+  sharedXiaohongshu: number;
+}
+
+/** 统计 LMDB 各业务分区键数量与磁盘占用，供运维监控面板使用。 */
+export function collectDbInventory(): DbInventoryStats {
+  const stats: DbInventoryStats = {
+    dbPath: activeDbPath,
+    diskBytes: 0,
+    totalKeys: 0,
+    videoAdCache: 0,
+    aiScriptCache: 0,
+    aiScriptLabels: 0,
+    installedClients: 0,
+    reviewAudits: 0,
+    runtimeOverrides: 0,
+    sharedBilibili: 0,
+    sharedDouyin: 0,
+    sharedXiaohongshu: 0,
+  };
+  try {
+    stats.diskBytes += statSync(join(activeDbPath, 'data.mdb')).size;
+  } catch {
+    // 忽略测试临时目录未落盘情况
+  }
+  try {
+    stats.diskBytes += statSync(join(activeDbPath, 'lock.mdb')).size;
+  } catch {
+    // 忽略
+  }
+  for (const key of getDb().getKeys()) {
+    stats.totalKeys += 1;
+    if (key.startsWith('BV')) stats.videoAdCache += 1;
+    else if (key.startsWith(AI_SCRIPT_KV_PREFIX)) stats.aiScriptCache += 1;
+    else if (key.startsWith('ai-label:')) stats.aiScriptLabels += 1;
+    else if (key.startsWith('api-install:')) stats.installedClients += 1;
+    else if (key.startsWith(REVIEW_AUDIT_PREFIX)) stats.reviewAudits += 1;
+    else if (key.startsWith(RUNTIME_CONFIG_PREFIX)) stats.runtimeOverrides += 1;
+    else if (key.startsWith(AI_COMMENT_SHARED_PREFIX)) stats.sharedBilibili += 1;
+    else if (key.startsWith('social-comment-reviewed:douyin:')) stats.sharedDouyin += 1;
+    else if (key.startsWith('social-comment-reviewed:xiaohongshu:')) stats.sharedXiaohongshu += 1;
+  }
+  return stats;
 }
 
 /** 测试用：关闭连接。 */

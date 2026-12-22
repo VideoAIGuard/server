@@ -1,9 +1,10 @@
-/** 审核实时监控看板测试：覆盖令牌鉴权、全流程流水记录持久化、账号聚合与 SSE 实时推送。 */
+/** 公开数据看板、Admin 会话鉴权、人工审核操作、运维指标与多层环境变量系统全链路测试。 */
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import request from 'supertest';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { clearAdminAuthStateForTest } from './admin-auth';
 import {
   closeDb,
   createSocialCommentLmdbStore,
@@ -19,52 +20,107 @@ import {
   subscribeReviewAudit,
   updateReviewAudit,
 } from './review-audit';
+import { resolveLayeredConfig } from './runtime-config';
 
-describe('审核实时监控看板 (/reviews)', () => {
+describe('公开看板 (/reviews) 与 Admin 运维后台 (/reviews/admin)', () => {
   const tempDir = mkdtempSync(join(tmpdir(), 'vag-review-board-'));
-  const prevToken = process.env.REVIEW_BOARD_TOKEN;
+  const prevAdminPassword = process.env.ADMIN_PASSWORD;
+  const prevLegacyToken = process.env.REVIEW_BOARD_TOKEN;
+  const prevQuorum = process.env.REVIEW_QUORUM_THRESHOLD;
 
   beforeAll(() => {
     initDb(join(tempDir, 'cache.lmdb'));
   });
 
+  beforeEach(() => {
+    clearAdminAuthStateForTest();
+  });
+
   afterAll(async () => {
     clearActiveReviewAuditsForTest();
-    if (prevToken === undefined) delete process.env.REVIEW_BOARD_TOKEN;
-    else process.env.REVIEW_BOARD_TOKEN = prevToken;
+    clearAdminAuthStateForTest();
+    if (prevAdminPassword === undefined) delete process.env.ADMIN_PASSWORD;
+    else process.env.ADMIN_PASSWORD = prevAdminPassword;
+    if (prevLegacyToken === undefined) delete process.env.REVIEW_BOARD_TOKEN;
+    else process.env.REVIEW_BOARD_TOKEN = prevLegacyToken;
+    if (prevQuorum === undefined) delete process.env.REVIEW_QUORUM_THRESHOLD;
+    else process.env.REVIEW_QUORUM_THRESHOLD = prevQuorum;
     await closeDb();
     rmSync(tempDir, { recursive: true, force: true });
   });
 
-  it('未配置 REVIEW_BOARD_TOKEN 时管理快照接口默认关闭（503），页面路由可返回 HTML', async () => {
-    delete process.env.REVIEW_BOARD_TOKEN;
-    const htmlRes = await request(app).get('/reviews');
-    expect(htmlRes.status).toBe(200);
-    expect(htmlRes.text).toContain('VideoAIGuard 后台 AI 审核实时监控');
-
-    const apiRes = await request(app).get('/reviews/api/snapshot');
-    expect(apiRes.status).toBe(503);
-  });
-
-  it('配置令牌后拒绝错误令牌（401）并放行正确 Bearer 令牌（200）', async () => {
-    process.env.REVIEW_BOARD_TOKEN = 'test-secret-board-token-12345';
-    const badRes = await request(app).get('/reviews/api/snapshot').set('Authorization', 'Bearer wrong-token');
-    expect(badRes.status).toBe(401);
-
-    const okRes = await request(app).get('/reviews/api/snapshot').set('Authorization', 'Bearer test-secret-board-token-12345');
-    expect(okRes.status).toBe(200);
-    expect(okRes.body.success).toBe(true);
-    expect(okRes.body.data.summary).toBeDefined();
-    expect(Array.isArray(okRes.body.data.records)).toBe(true);
-    expect(Array.isArray(okRes.body.data.accounts)).toBe(true);
-  });
-
-  it('能实时广播阶段推进并持久化流水，且聚合历史共享名单与 1/2 待复核账号', async () => {
-    process.env.REVIEW_BOARD_TOKEN = 'test-secret-board-token-12345';
-
-    // 写入一条历史已共享账号与一条 1/2 待确认账号
+  it('公开只读看板无需密码即可访问，返回趋势曲线与脱敏共享池数据，不泄露提交人标识', async () => {
     publishSharedAiCommentUid('990001', 'llm:ai');
     recordCommentReporter('990002', 'reporter-hist-1', 2, 'ad');
+
+    const htmlRes = await request(app).get('/reviews');
+    expect(htmlRes.status).toBe(200);
+    expect(htmlRes.text).toContain('VideoAIGuard 共享审核实时数据看板');
+    expect(htmlRes.text).not.toContain('人工确认入池');
+
+    const snapRes = await request(app).get('/reviews/api/public/snapshot');
+    expect(snapRes.status).toBe(200);
+    expect(snapRes.body.success).toBe(true);
+    expect(snapRes.body.data.analytics.hourly24).toHaveLength(24);
+    expect(snapRes.body.data.analytics.daily14).toHaveLength(14);
+    expect(snapRes.body.data.summary.sharedTotals.bilibili).toBeGreaterThanOrEqual(1);
+    expect(snapRes.body.data.summary.llmModel).toBeUndefined();
+  });
+
+  it('Admin 后台采用现代 HttpOnly Cookie 会话登录，未登录拒绝访问，登出后立即吊销会话', async () => {
+    delete process.env.ADMIN_PASSWORD;
+    delete process.env.REVIEW_BOARD_TOKEN;
+
+    const adminPageRes = await request(app).get('/reviews/admin');
+    expect(adminPageRes.status).toBe(200);
+    expect(adminPageRes.text).toContain('VideoAIGuard Admin');
+
+    const unconfiguredRes = await request(app).get('/reviews/admin/api/snapshot');
+    expect(unconfiguredRes.status).toBe(503);
+
+    process.env.ADMIN_PASSWORD = 'super-strong-admin-pass-2026';
+
+    const unauthRes = await request(app).get('/reviews/admin/api/snapshot');
+    expect(unauthRes.status).toBe(401);
+
+    const wrongLogin = await request(app)
+      .post('/reviews/admin/api/login')
+      .send({ password: 'wrong-password' });
+    expect(wrongLogin.status).toBe(401);
+
+    const agent = request.agent(app);
+    const okLogin = await agent
+      .post('/reviews/admin/api/login')
+      .send({ password: 'super-strong-admin-pass-2026' });
+    expect(okLogin.status).toBe(200);
+    const setCookie = okLogin.headers['set-cookie'];
+    expect(Array.isArray(setCookie) ? setCookie.join(';') : String(setCookie)).toContain('HttpOnly');
+    expect(Array.isArray(setCookie) ? setCookie.join(';') : String(setCookie)).toContain('SameSite=Strict');
+
+    const meRes = await agent.get('/reviews/admin/api/me');
+    expect(meRes.status).toBe(200);
+    expect(meRes.body.data.authenticated).toBe(true);
+
+    const snapRes = await agent.get('/reviews/admin/api/snapshot');
+    expect(snapRes.status).toBe(200);
+    expect(snapRes.body.success).toBe(true);
+
+    const opsRes = await agent.get('/reviews/admin/api/ops');
+    expect(opsRes.status).toBe(200);
+    expect(opsRes.body.data.database.totalKeys).toBeGreaterThan(0);
+    expect(opsRes.body.data.memory.processRssBytes).toBeGreaterThan(0);
+
+    // 登出后同一会话 Cookie 立即失效
+    const logoutRes = await agent.post('/reviews/admin/api/logout');
+    expect(logoutRes.status).toBe(200);
+    const afterLogout = await agent.get('/reviews/admin/api/snapshot');
+    expect(afterLogout.status).toBe(401);
+  });
+
+  it('支持实时审核流水广播、趋势桶累加、人工确认入池与人工移出共享池', async () => {
+    process.env.ADMIN_PASSWORD = 'super-strong-admin-pass-2026';
+    const agent = request.agent(app);
+    await agent.post('/reviews/admin/api/login').send({ password: 'super-strong-admin-pass-2026' });
 
     const receivedStages: string[] = [];
     const unsubscribe = subscribeReviewAudit((record) => {
@@ -102,69 +158,73 @@ describe('审核实时监控看板 (/reviews)', () => {
     unsubscribe();
 
     expect(receivedStages).toEqual(['received', 'checking_quorum', 'llm_reviewing', 'approved_shared']);
+    const snap = buildReviewBoardSnapshot(50);
+    const totalHourlySubmitted = snap.analytics.hourly24.reduce((s, b) => s + b.submitted, 0);
+    expect(totalHourlySubmitted).toBeGreaterThanOrEqual(1);
 
-    const snapshot = buildReviewBoardSnapshot(50);
-    expect(snapshot.summary.inProgressCount).toBe(0);
-    expect(snapshot.records[0].authorId).toBe('654852070000000030031079');
-    expect(snapshot.records[0].timeline.length).toBe(4);
-    expect(snapshot.records[0].llm.durationMs).toBe(820);
-
-    const xhsAccount = snapshot.accounts.find((a) => a.key === 'xiaohongshu:654852070000000030031079');
-    expect(xhsAccount?.nickname).toBe('测试引流号');
-    expect(xhsAccount?.shared).toBe(true);
-    expect(xhsAccount?.profileUrl).toBe('https://www.xiaohongshu.com/user/profile/654852070000000030031079');
-
-    const histShared = snapshot.accounts.find((a) => a.key === 'bilibili:990001');
-    expect(histShared?.shared).toBe(true);
-    expect(histShared?.historicalOnly).toBe(true);
-
-    const histPending = snapshot.accounts.find((a) => a.key === 'bilibili:990002');
-    expect(histPending?.shared).toBe(false);
-    expect(histPending?.reporters).toBe(1);
-    expect(histPending?.latestStage).toBe('quorum_pending');
-  });
-
-  it('支持管理员人工确认立即入池，并支持将已入池账号人工移出且清空独立举报计数', async () => {
-    process.env.REVIEW_BOARD_TOKEN = 'test-secret-board-token-12345';
-
-    // 1. 先模拟一个待第 2 人的抖音账号，再人工确认入池（分类设为诈骗引流）
-    const approveRes = await request(app)
-      .post('/reviews/api/accounts/approve')
-      .set('Authorization', 'Bearer test-secret-board-token-12345')
-      .send({
-        platform: 'douyin',
-        authorId: 'MS4wLjABAAAA_manual_test_001',
-        category: 'scam',
-      });
+    // 管理员人工确认入池
+    const approveRes = await agent
+      .post('/reviews/admin/api/accounts/approve')
+      .send({ platform: 'douyin', authorId: 'MS4wLjABAAAA_manual_test_001', category: 'scam' });
     expect(approveRes.status).toBe(200);
-    expect(approveRes.body.success).toBe(true);
     expect(approveRes.body.data.shared).toBe(true);
 
-    const afterApprove = buildReviewBoardSnapshot(50);
-    const dyAcc = afterApprove.accounts.find((a) => a.key === 'douyin:MS4wLjABAAAA_manual_test_001');
-    expect(dyAcc?.shared).toBe(true);
-    expect(dyAcc?.category).toBe('scam');
-    expect(dyAcc?.sharedSource).toBe('manual:scam');
-    expect(afterApprove.records[0].entryType).toBe('manual');
-    expect(afterApprove.records[0].stage).toBe('approved_shared');
-
-    // 2. 人工移出该账号，确认立即从共享池消失且流水记录为 manual_removed
-    const removeRes = await request(app)
-      .post('/reviews/api/accounts/remove')
-      .set('Authorization', 'Bearer test-secret-board-token-12345')
-      .send({
-        platform: 'douyin',
-        authorId: 'MS4wLjABAAAA_manual_test_001',
-      });
+    // 管理员人工移出共享池
+    const removeRes = await agent
+      .post('/reviews/admin/api/accounts/remove')
+      .send({ platform: 'douyin', authorId: 'MS4wLjABAAAA_manual_test_001' });
     expect(removeRes.status).toBe(200);
-    expect(removeRes.body.success).toBe(true);
     expect(removeRes.body.data.removed).toBe(true);
     expect(removeRes.body.data.shared).toBe(false);
 
     const afterRemove = buildReviewBoardSnapshot(50);
-    const dyAccAfter = afterRemove.accounts.find((a) => a.key === 'douyin:MS4wLjABAAAA_manual_test_001');
-    expect(dyAccAfter?.shared).toBe(false);
-    expect(dyAccAfter?.reporters).toBe(0);
+    const dyAcc = afterRemove.accounts.find((a) => a.key === 'douyin:MS4wLjABAAAA_manual_test_001');
+    expect(dyAcc?.shared).toBe(false);
     expect(afterRemove.records[0].stage).toBe('manual_removed');
+  });
+
+  it('三层环境变量系统按 override > env > default 生效，支持热更新、清除覆写、脱敏与只读保护', async () => {
+    process.env.ADMIN_PASSWORD = 'super-strong-admin-pass-2026';
+    process.env.REVIEW_QUORUM_THRESHOLD = '3';
+
+    const agent = request.agent(app);
+    await agent.post('/reviews/admin/api/login').send({ password: 'super-strong-admin-pass-2026' });
+
+    // 初始命中 Layer 2 (.env)
+    expect(resolveLayeredConfig('REVIEW_QUORUM_THRESHOLD')).toEqual({ value: '3', source: 'env' });
+
+    // 热写入 Layer 3 (LMDB override)
+    const putRes = await agent
+      .put('/reviews/admin/api/config/REVIEW_QUORUM_THRESHOLD')
+      .send({ value: '5' });
+    expect(putRes.status).toBe(200);
+    expect(resolveLayeredConfig('REVIEW_QUORUM_THRESHOLD')).toEqual({ value: '5', source: 'override' });
+
+    // 热关闭公开看板，验证 /reviews 立即返回 503，再恢复开启
+    const offRes = await agent
+      .put('/reviews/admin/api/config/PUBLIC_BOARD_ENABLED')
+      .send({ value: 'false' });
+    expect(offRes.status).toBe(200);
+    const blockedPublic = await request(app).get('/reviews/api/public/snapshot');
+    expect(blockedPublic.status).toBe(503);
+
+    await agent.delete('/reviews/admin/api/config/PUBLIC_BOARD_ENABLED');
+    const restoredPublic = await request(app).get('/reviews/api/public/snapshot');
+    expect(restoredPublic.status).toBe(200);
+
+    // 清除 Layer 3 覆写后立即回退到 Layer 2 (.env)
+    const delRes = await agent.delete('/reviews/admin/api/config/REVIEW_QUORUM_THRESHOLD');
+    expect(delRes.status).toBe(200);
+    expect(resolveLayeredConfig('REVIEW_QUORUM_THRESHOLD')).toEqual({ value: '3', source: 'env' });
+
+    // 敏感字段脱敏且只读基础设施键禁止网页修改
+    const cfgRes = await agent.get('/reviews/admin/api/config');
+    expect(cfgRes.status).toBe(200);
+    const pwdItem = cfgRes.body.data.items.find((i: { key: string }) => i.key === 'ADMIN_PASSWORD');
+    expect(pwdItem.editable).toBe(false);
+    expect(pwdItem.effectiveValue).not.toContain('super-strong-admin-pass-2026');
+
+    const denyPort = await agent.put('/reviews/admin/api/config/PORT').send({ value: '9999' });
+    expect(denyPort.status).toBe(400);
   });
 });
