@@ -1,9 +1,105 @@
 /**
  * 双版本审核数据看板前端页面生成器（仅运行于自建服务器版后端）：
- * - renderPublicBoardHtml()：GET /reviews 公开只读展示版（数据概览、SVG 平滑趋势曲线、环形分类图、共享池账号目录与实时审核动态，零操作、零敏感信息）。
- * - renderAdminBoardHtml()：GET /reviews/admin 管理员控制台（现代 HttpOnly Cookie Session 登录、人工审核入池/移出、趋势分析、后端运维监控与三层环境变量图形化配置中心）。
+ * - renderPublicBoardHtml()：GET /reviews 公开只读展示版（数据概览、单调样条趋势曲线+交互浮层、环形分类与入池通道分布、分页共享池账号目录与实时动态）。
+ * - renderAdminBoardHtml()：GET /reviews/admin 管理员控制台（HttpOnly 会话登录、人工审核入池/移出、趋势分析、后端运维监控与三层环境变量图形化配置中心）。
  */
 import { SHARED_BOARD_CSS, SHARED_CHART_JS } from './review-board-charts';
+
+const SHARED_FORMATTERS_JS = `
+  const PLATFORM_LABEL = { bilibili: 'B 站', douyin: '抖音', xiaohongshu: '小红书' };
+  const PLATFORM_CLASS = { bilibili: 'badge-bili', douyin: 'badge-douyin', xiaohongshu: 'badge-xhs' };
+  const ENTRY_LABEL = { comment: '评论举报', profile: '主页举报', official: '官方 AI 巡检', manual: '人工审核' };
+  const CATEGORY_LABEL = { ai: 'AI 账号/评论', ad: '广告账号', scam: '诈骗引流' };
+  const CATEGORY_CLASS = { ai: 'badge-ai', ad: 'badge-ad', scam: 'badge-scam' };
+  const WHITELIST_LABEL = { video_owner: '当前视频 UP 主', level_6: 'LV6 满级账号', high_followers: '粉丝数 > 100' };
+  const STAGE_META = {
+    received: { text: '已收到提交', cls: 'badge-running' },
+    verifying_origin: { text: '源站核验中', cls: 'badge-running' },
+    checking_official: { text: '核查官方 AI 标识', cls: 'badge-running' },
+    checking_quorum: { text: '统计独立人数', cls: 'badge-running' },
+    llm_reviewing: { text: '大模型复核中', cls: 'badge-running' },
+    approved_shared: { text: '已入共享池', cls: 'badge-ok' },
+    manual_removed: { text: '已人工移出', cls: 'badge-muted' },
+    quorum_pending: { text: '待第 2 位独立用户', cls: 'badge-pending' },
+    whitelisted: { text: '白名单放行', cls: 'badge-muted' },
+    unverified: { text: '核验未通过', cls: 'badge-fail' },
+    not_official_ai: { text: '非官方 AI 账号', cls: 'badge-muted' },
+    unavailable: { text: '源站暂不可用', cls: 'badge-fail' },
+    failed: { text: '审核异常', cls: 'badge-fail' },
+  };
+
+  function sourceText(reason) {
+    if (!reason) return '历史归档';
+    const raw = String(reason).trim();
+    const head = raw.split(':')[0];
+    if (head === 'llm') return '大模型复核';
+    if (head === 'quorum') return '双人独立举报';
+    if (head === 'bili_official') return 'B 站官方 AI 标识';
+    if (head === 'manual') return '人工审核入池';
+    if (head === 'manual_removed') return '已人工移出';
+    if (head === 'already_shared') return '此前已在共享池';
+    if (head === 'quorum_pending') return '待第 2 位独立用户';
+    if (head === 'whitelisted') return '命中白名单';
+    if (head === 'unverified') return '原文未匹配';
+    if (head === 'not_official_ai') return '非官方 AI 账号';
+    if (head === 'unavailable') return '源站暂不可用';
+    if (head === 'error') return '复核异常';
+    if (head === 'legacy' || head === '1' || head === 'true') return '历史归档';
+    return '历史归档';
+  }
+
+  function compactId(id, maxLen = 22) {
+    const s = String(id || '');
+    if (s.length <= maxLen) return s;
+    const head = Math.ceil((maxLen - 1) * 0.6);
+    const tail = Math.max(4, maxLen - 1 - head);
+    return s.slice(0, head) + '…' + s.slice(-tail);
+  }
+
+  function formatTime(ts) {
+    if (!ts) return '历史累计';
+    const d = new Date(ts);
+    const pad = (n) => String(n).padStart(2, '0');
+    return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate())
+      + ' ' + pad(d.getHours()) + ':' + pad(d.getMinutes()) + ':' + pad(d.getSeconds());
+  }
+
+  function formatDuration(ms) {
+    if (!Number.isFinite(ms) || ms <= 0) return '暂无';
+    if (ms < 1000) return ms + 'ms';
+    return (ms / 1000).toFixed(2) + 's';
+  }
+
+  function renderDistributionBars(st, ch) {
+    const total = Math.max(0, st.total || 0);
+    const catSegs = [
+      { label: 'AI 账号/评论', value: st.byCategory.ai || 0, color: '#ff6699' },
+      { label: '广告账号', value: st.byCategory.ad || 0, color: '#f59e0b' },
+      { label: '诈骗引流', value: st.byCategory.scam || 0, color: '#ef4444' },
+    ];
+    const catLegendHtml = catSegs.map((s) => {
+      const pct = total > 0 ? Math.round((s.value / total) * 100) : 0;
+      return '<div><div class="bar-row-head"><span>' + s.label + '</span><span class="bar-row-val">' + s.value + '<span class="bar-row-pct">(' + pct + '%)</span></span></div>'
+        + '<div class="bar-track"><div class="bar-fill" style="width:' + pct + '%;background:' + s.color + '"></div></div></div>';
+    }).join('');
+
+    const channelItems = [
+      { label: '大模型复核', value: ch.llm || 0, color: '#6366f1' },
+      { label: '双人独立举报', value: ch.quorum || 0, color: '#0ea5e9' },
+      { label: 'B 站官方 AI 标识', value: ch.bili_official || 0, color: '#8b5cf6' },
+      { label: '人工审核入池', value: ch.manual || 0, color: '#16a34a' },
+      { label: '历史归档', value: ch.other || 0, color: '#94a3b8' },
+    ].filter((c, idx) => idx < 4 || c.value > 0);
+    const channelTotal = Math.max(1, total);
+    const channelBarsHtml = channelItems.map((c) => {
+      const pct = total > 0 ? Math.round((c.value / channelTotal) * 100) : 0;
+      return '<div><div class="bar-row-head"><span>' + c.label + '</span><span class="bar-row-val">' + c.value + '<span class="bar-row-pct">(' + pct + '%)</span></span></div>'
+        + '<div class="bar-track"><div class="bar-fill" style="width:' + pct + '%;background:' + c.color + '"></div></div></div>';
+    }).join('');
+
+    return { catSegs, catLegendHtml, channelBarsHtml };
+  }
+`;
 
 export function renderPublicBoardHtml(): string {
   return `<!DOCTYPE html>
@@ -23,6 +119,7 @@ export function renderPublicBoardHtml(): string {
     }
     table.dir-table {
       width: 100%;
+      min-width: 760px;
       border-collapse: collapse;
       font-size: 13px;
     }
@@ -36,11 +133,32 @@ export function renderPublicBoardHtml(): string {
       font-size: 12px;
       color: var(--text-muted);
       background: var(--surface-subtle);
-      font-weight: 700;
+      font-weight: 600;
       white-space: nowrap;
+      position: sticky;
+      top: 0;
+      z-index: 2;
     }
-    table.dir-table tr:last-child td { border-bottom: 0; }
-    table.dir-table tr:hover td { background: var(--surface-subtle); }
+    table.dir-table tbody tr:last-child td { border-bottom: 0; }
+    table.dir-table tbody tr:hover td { background: var(--surface-subtle); }
+    .acc-cell {
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+      min-width: 0;
+    }
+    .acc-primary {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .acc-link {
+      font-size: 12px;
+      color: #2563eb;
+      white-space: nowrap;
+      font-weight: 500;
+    }
   </style>
 </head>
 <body>
@@ -67,7 +185,7 @@ export function renderPublicBoardHtml(): string {
         <div class="panel-header">
           <div>
             <h2 class="panel-title">实时审核与入池趋势曲线</h2>
-            <div class="panel-sub" id="trendSub">悬停数据点可查看各时段提交、入池与待仲裁明细（UTC 时间轴）</div>
+            <div class="panel-sub">移动鼠标至曲线任意时段，可查看本地时间下的提交、入池与待仲裁明细</div>
           </div>
           <div class="seg-control">
             <button class="seg-btn active" data-range="hour" type="button">近 24 小时</button>
@@ -76,8 +194,11 @@ export function renderPublicBoardHtml(): string {
         </div>
         <div class="chart-wrap" id="trendChart"></div>
         <div class="chart-legend">
-          <span class="legend-item"><span class="legend-swatch" style="background:#ff6699"></span>提交审核量</span>
-          <span class="legend-item"><span class="legend-swatch" style="background:#16a34a"></span>通过入池量</span>
+          <div class="chart-legend-group">
+            <span class="legend-item"><span class="legend-swatch" style="background:#ff6699"></span>提交审核量（实线）</span>
+            <span class="legend-item"><span class="legend-swatch" style="background:#16a34a"></span>通过入池量（虚线）</span>
+          </div>
+          <span class="meta-time" id="trendTotalHint"></span>
         </div>
       </div>
 
@@ -85,14 +206,18 @@ export function renderPublicBoardHtml(): string {
         <div class="panel-header">
           <div>
             <h2 class="panel-title">共享屏蔽池分布</h2>
-            <div class="panel-sub">分类构成、三平台占比与入池通道来源</div>
+            <div class="panel-sub">分类构成与入池通道来源</div>
           </div>
         </div>
         <div class="donut-layout">
           <div id="donutChart"></div>
-          <div id="donutLegend" class="metric-bars" style="margin-top:0;"></div>
+          <div id="donutLegend" class="metric-bars"></div>
         </div>
-        <div class="metric-bars" id="platformBars"></div>
+        <div class="section-divider">
+          <span>入池通道来源</span>
+          <span id="channelTotalTag"></span>
+        </div>
+        <div class="metric-bars" id="channelBars"></div>
       </div>
     </div>
 
@@ -128,58 +253,32 @@ export function renderPublicBoardHtml(): string {
     </div>
   </div>
 
+  <div class="toast" id="toast" role="status"></div>
+
   <script>
     (() => {
+      const PAGE_SIZE = 20;
       const state = {
         snapshot: null,
         tab: 'accounts',
         range: 'hour',
+        page: 1,
         es: null,
         reconnectTimer: null,
-      };
-      const PLATFORM_LABEL = { bilibili: 'B 站', douyin: '抖音', xiaohongshu: '小红书' };
-      const PLATFORM_CLASS = { bilibili: 'badge-bili', douyin: 'badge-douyin', xiaohongshu: 'badge-xhs' };
-      const ENTRY_LABEL = { comment: '评论举报', profile: '主页举报', official: '官方 AI 巡检', manual: '人工审核' };
-      const CATEGORY_LABEL = { ai: 'AI 账号/评论', ad: '广告账号', scam: '诈骗引流' };
-      const CATEGORY_CLASS = { ai: 'badge-ai', ad: 'badge-ad', scam: 'badge-scam' };
-      const STAGE_META = {
-        received: { text: '已收到提交', cls: 'badge-running' },
-        verifying_origin: { text: '源站核验中', cls: 'badge-running' },
-        checking_official: { text: '检查官方 AI 标识', cls: 'badge-running' },
-        checking_quorum: { text: '统计独立人数', cls: 'badge-running' },
-        llm_reviewing: { text: '大模型复核中', cls: 'badge-running' },
-        approved_shared: { text: '已通过 · 已入池', cls: 'badge-ok' },
-        manual_removed: { text: '已人工移出', cls: 'badge-muted' },
-        quorum_pending: { text: '待第 2 位独立用户', cls: 'badge-pending' },
-        whitelisted: { text: '白名单放行', cls: 'badge-muted' },
-        unverified: { text: '核验未通过', cls: 'badge-fail' },
-        not_official_ai: { text: '非官方 AI 账号', cls: 'badge-muted' },
-        unavailable: { text: '源站暂不可用', cls: 'badge-fail' },
-        failed: { text: '审核中断', cls: 'badge-fail' },
       };
 
       const el = (id) => document.getElementById(id);
       const esc = (v) => String(v ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');
-
-      function formatTime(ts) {
-        if (!ts) return '历史累计';
-        const d = new Date(ts);
-        const pad = (n) => String(n).padStart(2, '0');
-        return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate())
-          + ' ' + pad(d.getHours()) + ':' + pad(d.getMinutes()) + ':' + pad(d.getSeconds());
-      }
-      function sourceText(reason) {
-        if (!reason) return '-';
-        const head = String(reason).split(':')[0];
-        if (head === 'llm') return '大模型复核';
-        if (head === 'quorum') return '双人独立举报';
-        if (head === 'bili_official') return 'B 站官方 AI 标识';
-        if (head === 'manual') return '人工审核入池';
-        if (head === 'already_shared') return '已在共享池';
-        if (head === 'quorum_pending') return '待第 2 人确认';
-        return reason;
+      let toastTimer = null;
+      function showToast(text) {
+        const node = el('toast');
+        if (toastTimer) clearTimeout(toastTimer);
+        node.textContent = text;
+        node.className = 'toast show';
+        toastTimer = setTimeout(() => { node.className = 'toast'; toastTimer = null; }, 2200);
       }
 
+      ${SHARED_FORMATTERS_JS}
       ${SHARED_CHART_JS}
 
       function renderAll() {
@@ -190,49 +289,31 @@ export function renderPublicBoardHtml(): string {
 
         el('statsGrid').innerHTML = [
           '<div class="stat-card"><div class="stat-label">共享屏蔽池总账号数</div><div class="stat-value" style="color:var(--green)">' + st.total + '</div><div class="stat-sub">全网扩展客户端自动同步生效</div></div>',
-          '<div class="stat-card"><div class="stat-label">覆盖平台分布</div><div class="stat-value">' + st.bilibili + ' / ' + st.douyin + ' / ' + st.xiaohongshu + '</div><div class="stat-sub">B 站 ' + st.bilibili + ' · 抖音 ' + st.douyin + ' · 小红书 ' + st.xiaohongshu + '</div></div>',
-          '<div class="stat-card"><div class="stat-label">等待第 2 人仲裁</div><div class="stat-value" style="color:var(--amber)">' + summary.pendingQuorumAccounts + '</div><div class="stat-sub">已累计 1 位独立用户举报</div></div>',
-          '<div class="stat-card ' + (summary.inProgressCount > 0 ? 'active-highlight' : '') + '"><div class="stat-label">当前实时审核中</div><div class="stat-value" style="color:' + (summary.inProgressCount > 0 ? 'var(--pink)' : 'var(--text)') + '">' + summary.inProgressCount + '</div><div class="stat-sub">大模型平均耗时 ' + (analytics.llmStats.avgLatencyMs ? (analytics.llmStats.avgLatencyMs / 1000).toFixed(2) + 's' : '-') + '</div></div>',
+          '<div class="stat-card"><div class="stat-label">覆盖平台分布</div><div class="stat-value"><span>' + st.bilibili + '</span><span class="stat-slash">/</span><span>' + st.douyin + '</span><span class="stat-slash">/</span><span>' + st.xiaohongshu + '</span></div><div class="stat-sub">B 站 ' + st.bilibili + ' · 抖音 ' + st.douyin + ' · 小红书 ' + st.xiaohongshu + '</div></div>',
+          '<div class="stat-card"><div class="stat-label">等待第 2 人仲裁</div><div class="stat-value" style="color:var(--amber-bright)">' + summary.pendingQuorumAccounts + '</div><div class="stat-sub">已累计 1 位独立用户举报</div></div>',
+          '<div class="stat-card ' + (summary.inProgressCount > 0 ? 'active-highlight' : '') + '"><div class="stat-label">当前实时审核中</div><div class="stat-value" style="color:' + (summary.inProgressCount > 0 ? 'var(--pink-text)' : 'var(--text)') + '">' + summary.inProgressCount + '</div><div class="stat-sub">大模型平均耗时 ' + formatDuration(analytics.llmStats.avgLatencyMs) + '</div></div>',
         ].join('');
 
         const buckets = state.range === 'day' ? analytics.daily14 : analytics.hourly24;
-        el('trendChart').innerHTML = renderTrendSvg(buckets, state.range);
+        const sumSub = buckets.reduce((s, b) => s + (b.submitted || 0), 0);
+        const sumApp = buckets.reduce((s, b) => s + (b.approved || 0), 0);
+        el('trendTotalHint').textContent = (state.range === 'day' ? '近 14 天' : '近 24 小时') + '累计提交 ' + sumSub + ' · 入池 ' + sumApp;
+        renderTrendChart(el('trendChart'), buckets, state.range, 'pub');
 
-        const catSegments = [
-          { label: 'AI 账号/评论', value: st.byCategory.ai, color: '#ff6699' },
-          { label: '广告账号', value: st.byCategory.ad, color: '#f59e0b' },
-          { label: '诈骗引流', value: st.byCategory.scam, color: '#ef4444' },
-        ];
-        el('donutChart').innerHTML = renderDonutSvg(catSegments, '共享池总数', st.total);
-        el('donutLegend').innerHTML = catSegments.map((s) => {
-          const pct = st.total > 0 ? Math.round((s.value / st.total) * 100) : 0;
-          return '<div><div class="bar-row-head"><span>' + s.label + '</span><strong>' + s.value + ' (' + pct + '%)</strong></div>'
-            + '<div class="bar-track"><div class="bar-fill" style="width:' + pct + '%;background:' + s.color + '"></div></div></div>';
-        }).join('');
-
-        const ch = analytics.sharedByChannel;
-        const chTotal = Math.max(1, st.total);
-        const channelItems = [
-          { label: '大模型复核入池', value: ch.llm, color: '#ff6699' },
-          { label: '双人独立举报入池', value: ch.quorum, color: '#00aeec' },
-          { label: 'B 站官方 AI 标识', value: ch.bili_official, color: '#7c3aed' },
-          { label: '人工审核入池', value: ch.manual, color: '#16a34a' },
-        ];
-        el('platformBars').innerHTML = channelItems.map((c) => {
-          const pct = Math.round((c.value / chTotal) * 100);
-          return '<div><div class="bar-row-head"><span>' + c.label + '</span><span>' + c.value + '</span></div>'
-            + '<div class="bar-track"><div class="bar-fill" style="width:' + pct + '%;background:' + c.color + '"></div></div></div>';
-        }).join('');
+        const { catSegs, catLegendHtml, channelBarsHtml } = renderDistributionBars(st, analytics.sharedByChannel);
+        el('donutChart').innerHTML = renderDonutSvg(catSegs, '共享池总数', st.total);
+        el('donutLegend').innerHTML = catLegendHtml;
+        el('channelTotalTag').textContent = '共 ' + st.total + ' 个账号';
+        el('channelBars').innerHTML = channelBarsHtml;
 
         const pf = el('filterPlatform').value;
         const cf = el('filterCategory').value;
         const pool = el('filterPool').value;
         const q = el('filterQuery').value.trim().toLowerCase();
-
         el('filterPool').style.display = state.tab === 'accounts' ? '' : 'none';
 
         if (state.tab === 'accounts') {
-          const rows = (accounts || []).filter((a) => {
+          const allRows = (accounts || []).filter((a) => {
             if (pf !== 'all' && a.platform !== pf) return false;
             if (cf !== 'all' && a.category !== cf) return false;
             if (pool === 'shared' && !a.shared) return false;
@@ -240,28 +321,50 @@ export function renderPublicBoardHtml(): string {
             if (q && !(String(a.authorId) + ' ' + String(a.nickname || '')).toLowerCase().includes(q)) return false;
             return true;
           });
-          if (!rows.length) {
+          if (!allRows.length) {
             el('mainContent').innerHTML = '<div class="empty-state">当前筛选条件下暂无账号数据。</div>';
             return;
           }
+          const totalPages = Math.max(1, Math.ceil(allRows.length / PAGE_SIZE));
+          if (state.page > totalPages) state.page = totalPages;
+          const startIdx = (state.page - 1) * PAGE_SIZE;
+          const pageRows = allRows.slice(startIdx, startIdx + PAGE_SIZE);
+
           el('mainContent').innerHTML = '<div class="account-table-wrap"><table class="dir-table">'
-            + '<thead><tr><th>平台</th><th>账号信息</th><th>分类</th><th>状态</th><th>入池通道 / 进度</th><th>更新时间</th></tr></thead><tbody>'
-            + rows.map((a) => {
+            + '<thead><tr><th style="width:92px">平台</th><th>账号信息</th><th style="width:128px">分类</th><th style="width:136px">当前状态</th><th style="width:150px">入池通道 / 进度</th><th style="width:150px">更新时间</th></tr></thead><tbody>'
+            + pageRows.map((a) => {
               const sm = STAGE_META[a.latestStage] || { text: a.latestStage, cls: 'badge-muted' };
               const meta = [];
               if (a.level !== undefined && a.level !== null) meta.push('LV' + a.level);
               if (a.follower !== undefined && a.follower !== null) meta.push('粉丝 ' + a.follower);
+              const hasNickname = Boolean(a.nickname && a.nickname.trim() && a.nickname.trim() !== a.authorId);
+              const idChip = '<span class="id-chip"><code title="' + esc(a.authorId) + '">' + esc(compactId(a.authorId, 24)) + '</code>'
+                + '<button class="btn btn-ghost" type="button" data-copy-id="' + esc(a.authorId) + '" title="复制账号 ID">复制</button></span>';
+              const accHtml = hasNickname
+                ? '<div class="acc-cell"><div class="acc-primary"><strong>' + esc(a.nickname) + '</strong><a class="acc-link" href="' + esc(a.profileUrl) + '" target="_blank" rel="noopener noreferrer">主页 ↗</a></div>'
+                  + '<div class="kv-line" style="margin-top:0">' + idChip + (meta.length ? ' · ' + esc(meta.join(' · ')) : '') + '</div></div>'
+                : '<div class="acc-cell"><div class="acc-primary">' + idChip + '<a class="acc-link" href="' + esc(a.profileUrl) + '" target="_blank" rel="noopener noreferrer">主页 ↗</a></div>'
+                  + (meta.length ? '<div class="kv-line" style="margin-top:0">' + esc(meta.join(' · ')) + '</div>' : '') + '</div>';
+              const channelHtml = a.shared
+                ? '<span class="badge badge-entry">' + esc(sourceText(a.sharedSource)) + '</span>'
+                : '<span class="quorum-bar"><span>' + (a.reporters || 0) + ' / ' + (a.threshold || 2) + '</span><span class="quorum-track"><span class="quorum-fill" style="width:' + Math.min(100, Math.round(((a.reporters || 0) / (a.threshold || 2)) * 100)) + '%"></span></span></span>';
               return '<tr>'
                 + '<td><span class="badge ' + (PLATFORM_CLASS[a.platform] || '') + '">' + esc(PLATFORM_LABEL[a.platform] || a.platform) + '</span></td>'
-                + '<td><div><strong>' + esc(a.nickname || a.authorId) + '</strong> <a href="' + esc(a.profileUrl) + '" target="_blank" rel="noopener noreferrer">主页 ↗</a></div>'
-                  + '<div class="kv-line"><code>' + esc(a.authorId) + '</code>' + (meta.length ? ' · ' + esc(meta.join(' · ')) : '') + '</div></td>'
+                + '<td>' + accHtml + '</td>'
                 + '<td><span class="badge ' + (CATEGORY_CLASS[a.category] || '') + '">' + esc(CATEGORY_LABEL[a.category] || a.category) + '</span></td>'
                 + '<td><span class="badge ' + (a.shared ? 'badge-ok' : sm.cls) + '">' + (a.shared ? '共享池生效中' : esc(sm.text)) + '</span></td>'
-                + '<td>' + (a.shared ? esc(sourceText(a.sharedSource)) : ('独立举报 ' + (a.reporters || 0) + ' / ' + (a.threshold || 2))) + '</td>'
+                + '<td>' + channelHtml + '</td>'
                 + '<td class="meta-time">' + formatTime(a.updatedAt) + '</td>'
               + '</tr>';
             }).join('')
-            + '</tbody></table></div>';
+            + '</tbody></table>'
+            + '<div class="pagination">'
+              + '<span>共 <strong>' + allRows.length + '</strong> 个账号 · 第 ' + state.page + ' / ' + totalPages + ' 页</span>'
+              + '<div class="pagination-btns">'
+                + '<button class="btn btn-sm" type="button" data-page="' + (state.page - 1) + '"' + (state.page <= 1 ? ' disabled' : '') + '>上一页</button>'
+                + '<button class="btn btn-sm" type="button" data-page="' + (state.page + 1) + '"' + (state.page >= totalPages ? ' disabled' : '') + '>下一页</button>'
+              + '</div>'
+            + '</div></div>';
         } else {
           const items = (records || []).filter((r) => {
             if (pf !== 'all' && r.platform !== pf) return false;
@@ -276,6 +379,7 @@ export function renderPublicBoardHtml(): string {
           el('mainContent').innerHTML = '<div class="list">' + items.map((r) => {
             const sm = STAGE_META[r.stage] || { text: r.stage, cls: 'badge-muted' };
             const inProgress = r.status === 'in_progress';
+            const hasNick = Boolean(r.account?.nickname && r.account.nickname !== r.authorId);
             return '<div class="card ' + (inProgress ? 'in-progress' : '') + '">'
               + '<div class="card-header">'
                 + '<div class="badges">'
@@ -284,11 +388,14 @@ export function renderPublicBoardHtml(): string {
                   + '<span class="badge ' + (CATEGORY_CLASS[r.category] || '') + '">' + esc(CATEGORY_LABEL[r.category] || r.category) + '</span>'
                   + '<span class="badge ' + sm.cls + '">' + (inProgress ? '<span class="pulse-dot"></span>' : '') + esc(sm.text) + '</span>'
                 + '</div>'
-                + '<div class="meta-time">' + formatTime(r.createdAt) + (r.llmDurationMs ? ' · 模型耗时 ' + (r.llmDurationMs / 1000).toFixed(2) + 's' : '') + '</div>'
+                + '<div class="meta-time">' + formatTime(r.createdAt) + (r.llmDurationMs ? ' · 模型耗时 ' + formatDuration(r.llmDurationMs) : '') + '</div>'
               + '</div>'
-              + '<div class="kv-line">账号：<strong>' + esc(r.account?.nickname || r.authorId) + '</strong> <code>' + esc(r.authorId) + '</code> '
-                + '<a href="' + esc(r.profileUrl) + '" target="_blank" rel="noopener noreferrer">打开主页 ↗</a>'
-                + (r.reason ? ' · 结果：' + esc(sourceText(r.reason)) : '')
+              + '<div class="kv-line" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">'
+                + '<span>账号：</span>'
+                + (hasNick ? '<strong>' + esc(r.account.nickname) + '</strong>' : '')
+                + '<span class="id-chip"><code title="' + esc(r.authorId) + '">' + esc(compactId(r.authorId, 26)) + '</code></span>'
+                + '<a class="acc-link" href="' + esc(r.profileUrl) + '" target="_blank" rel="noopener noreferrer">主页 ↗</a>'
+                + (r.reason && r.reason !== r.stage ? '<span>· 结论：' + esc(sourceText(r.reason)) + '</span>' : '')
               + '</div>'
             + '</div>';
           }).join('') + '</div>';
@@ -339,6 +446,7 @@ export function renderPublicBoardHtml(): string {
           document.querySelectorAll('.tab').forEach((b) => b.classList.remove('active'));
           btn.classList.add('active');
           state.tab = btn.dataset.tab;
+          state.page = 1;
           renderAll();
         });
       });
@@ -351,10 +459,27 @@ export function renderPublicBoardHtml(): string {
         });
       });
       ['filterPlatform', 'filterCategory', 'filterPool', 'filterQuery'].forEach((id) => {
-        el(id).addEventListener('input', renderAll);
-        el(id).addEventListener('change', renderAll);
+        const handler = () => { state.page = 1; renderAll(); };
+        el(id).addEventListener('input', handler);
+        el(id).addEventListener('change', handler);
       });
-      el('refreshBtn').addEventListener('click', () => void loadSnapshot());
+      el('refreshBtn').addEventListener('click', () => void loadSnapshot().then(() => showToast('数据已刷新')));
+
+      el('mainContent').addEventListener('click', (evt) => {
+        const pageBtn = evt.target && evt.target.closest ? evt.target.closest('button[data-page]') : null;
+        if (pageBtn && !pageBtn.disabled) {
+          state.page = Math.max(1, Number(pageBtn.dataset.page || 1));
+          renderAll();
+          return;
+        }
+        const copyBtn = evt.target && evt.target.closest ? evt.target.closest('button[data-copy-id]') : null;
+        if (copyBtn) {
+          const text = copyBtn.dataset.copyId || '';
+          if (navigator.clipboard) {
+            void navigator.clipboard.writeText(text).then(() => showToast('已复制账号 ID：' + compactId(text, 24)));
+          }
+        }
+      });
 
       connect();
     })();
@@ -386,16 +511,16 @@ export function renderAdminBoardHtml(): string {
       border: 1px solid var(--border);
       border-radius: 16px;
       padding: 28px;
-      box-shadow: 0 18px 44px rgba(24, 25, 28, 0.1);
+      box-shadow: 0 16px 40px rgba(15, 23, 42, 0.08);
     }
-    .login-card h1 { margin: 12px 0 6px; font-size: 20px; }
+    .login-card h1 { margin: 16px 0 6px; font-size: 20px; }
     .login-card p { margin: 0 0 18px; color: var(--text-secondary); font-size: 13px; }
     .login-card input {
       width: 100%; height: 40px; padding: 0 12px;
       border: 1px solid var(--border); border-radius: 9px;
       font-size: 14px; margin-bottom: 10px; outline: none;
     }
-    .login-card input:focus { border-color: var(--pink); }
+    .login-card input:focus { border-color: var(--pink); box-shadow: 0 0 0 3px var(--pink-soft); }
     .login-err { color: var(--red); font-size: 12px; min-height: 18px; margin-bottom: 10px; }
 
     .nav-tabs {
@@ -418,11 +543,10 @@ export function renderAdminBoardHtml(): string {
       font-weight: 600;
       color: var(--text-secondary);
       cursor: pointer;
+      transition: all 0.15s ease;
     }
-    .nav-tab.active {
-      background: var(--pink);
-      color: #fff;
-    }
+    .nav-tab:hover { color: var(--text); background: var(--surface-subtle); }
+    .nav-tab.active { background: var(--pink); color: #fff; }
     .view-section { display: none; }
     .view-section.active { display: block; }
 
@@ -438,23 +562,23 @@ export function renderAdminBoardHtml(): string {
       gap: 8px;
       box-shadow: var(--shadow);
     }
-    .quick-add-title { font-size: 13px; font-weight: 700; margin-right: 4px; }
+    .quick-add-title { font-size: 13px; font-weight: 700; margin-right: 4px; white-space: nowrap; }
     .card-actions {
       display: flex;
       flex-wrap: wrap;
       align-items: center;
       justify-content: space-between;
       gap: 8px;
-      margin-top: 10px;
+      margin-top: 12px;
       padding-top: 10px;
       border-top: 1px solid var(--border);
     }
-    .card-actions-left { font-size: 12px; color: var(--text-secondary); }
+    .card-actions-left { font-size: 12.5px; color: var(--text-secondary); }
     .card-actions-right { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
     .manual-cat-select {
-      height: 30px; padding: 0 8px;
+      height: 30px; padding: 0 26px 0 10px;
       border: 1px solid var(--border); border-radius: 7px;
-      background: var(--surface); color: var(--text); font-size: 12px;
+      background-color: var(--surface); color: var(--text); font-size: 12px;
     }
     details.timeline-box { border-top: 1px dashed var(--border); padding-top: 8px; font-size: 12px; }
     details.timeline-box summary { cursor: pointer; color: var(--text-secondary); font-weight: 600; user-select: none; }
@@ -469,7 +593,7 @@ export function renderAdminBoardHtml(): string {
       margin-bottom: 16px;
     }
     .log-box {
-      background: #14161a;
+      background: #14171f;
       color: #e5e7eb;
       border-radius: 10px;
       padding: 12px 14px;
@@ -477,7 +601,7 @@ export function renderAdminBoardHtml(): string {
       overflow: auto;
       font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
       font-size: 12px;
-      line-height: 1.6;
+      line-height: 1.65;
     }
     .log-row { border-bottom: 1px solid rgba(255, 255, 255, 0.06); padding: 3px 0; }
     .log-warn { color: #fbbf24; }
@@ -495,10 +619,10 @@ export function renderAdminBoardHtml(): string {
       background: var(--surface);
       border: 1px solid var(--border);
       border-radius: 12px;
-      padding: 12px 14px;
+      padding: 13px 15px;
       box-shadow: var(--shadow);
     }
-    .config-group { margin-bottom: 16px; }
+    .config-group { margin-bottom: 18px; }
     .config-group-title { font-size: 14px; font-weight: 700; margin: 0 0 10px; color: var(--text); }
     .config-item {
       background: var(--surface);
@@ -508,13 +632,13 @@ export function renderAdminBoardHtml(): string {
       margin-bottom: 10px;
       box-shadow: var(--shadow);
       display: grid;
-      grid-template-columns: minmax(260px, 1.2fr) minmax(280px, 1fr);
+      grid-template-columns: minmax(260px, 1.25fr) minmax(280px, 1fr);
       gap: 14px;
       align-items: center;
     }
     @media (max-width: 860px) { .config-item { grid-template-columns: 1fr; } }
     .config-layers-line {
-      display: flex; flex-wrap: wrap; gap: 10px;
+      display: flex; flex-wrap: wrap; gap: 12px;
       margin-top: 6px; font-size: 12px; color: var(--text-muted);
     }
     .config-editor {
@@ -528,6 +652,20 @@ export function renderAdminBoardHtml(): string {
       border: 1px solid var(--border);
       border-radius: 8px;
       font-size: 13px;
+      background-color: var(--surface);
+      outline: none;
+    }
+    .config-editor select {
+      appearance: none;
+      -webkit-appearance: none;
+      background-image: var(--select-arrow);
+      background-repeat: no-repeat;
+      background-position: right 10px center;
+      padding-right: 28px;
+    }
+    .config-editor input:focus, .config-editor select:focus {
+      border-color: var(--pink);
+      box-shadow: 0 0 0 3px var(--pink-soft);
     }
   </style>
 </head>
@@ -546,9 +684,9 @@ export function renderAdminBoardHtml(): string {
       <form id="loginForm">
         <input id="passwordInput" type="password" placeholder="请输入管理员密码" autocomplete="current-password" required />
         <div class="login-err" id="loginErr"></div>
-        <button class="btn btn-primary" style="width:100%;height:40px;justify-content:center;" type="submit" id="loginSubmitBtn">登录管理后台</button>
+        <button class="btn btn-primary" style="width:100%;height:40px;" type="submit" id="loginSubmitBtn">登录管理后台</button>
       </form>
-      <div style="margin-top:14px;text-align:center;font-size:12px;">
+      <div style="margin-top:14px;text-align:center;font-size:12.5px;">
         <a href="/reviews">← 返回公开只读数据看板</a>
       </div>
     </div>
@@ -583,7 +721,7 @@ export function renderAdminBoardHtml(): string {
     <!-- View 1: 审核与人工操作 -->
     <section class="view-section active" id="view-reviews">
       <form class="quick-add" id="quickAddForm">
-        <span class="quick-add-title">手动直接入池：</span>
+        <span class="quick-add-title">手动直接入池</span>
         <select class="input" id="qaPlatform">
           <option value="bilibili">B 站</option>
           <option value="douyin">抖音</option>
@@ -648,7 +786,7 @@ export function renderAdminBoardHtml(): string {
           <div class="panel-header">
             <div>
               <h2 class="panel-title">提交与入池趋势曲线</h2>
-              <div class="panel-sub">展示近 24 小时 / 近 14 天审核吞吐与通过走势</div>
+              <div class="panel-sub">移动鼠标查看本地时间下的提交、入池与待仲裁明细</div>
             </div>
             <div class="seg-control">
               <button class="seg-btn active" data-range="hour" type="button">近 24 小时</button>
@@ -657,8 +795,11 @@ export function renderAdminBoardHtml(): string {
           </div>
           <div class="chart-wrap" id="adminTrendChart"></div>
           <div class="chart-legend">
-            <span class="legend-item"><span class="legend-swatch" style="background:#ff6699"></span>提交审核量</span>
-            <span class="legend-item"><span class="legend-swatch" style="background:#16a34a"></span>通过入池量</span>
+            <div class="chart-legend-group">
+              <span class="legend-item"><span class="legend-swatch" style="background:#ff6699"></span>提交审核量（实线）</span>
+              <span class="legend-item"><span class="legend-swatch" style="background:#16a34a"></span>通过入池量（虚线）</span>
+            </div>
+            <span class="meta-time" id="adminTrendHint"></span>
           </div>
         </div>
         <div class="panel">
@@ -670,12 +811,16 @@ export function renderAdminBoardHtml(): string {
           </div>
           <div class="donut-layout">
             <div id="adminDonutChart"></div>
-            <div id="adminDonutLegend" class="metric-bars" style="margin-top:0;"></div>
+            <div id="adminDonutLegend" class="metric-bars"></div>
+          </div>
+          <div class="section-divider">
+            <span>入池通道来源</span>
+            <span id="adminChannelTotalTag"></span>
           </div>
           <div class="metric-bars" id="adminChannelBars"></div>
         </div>
       </div>
-      <div class="stats-grid" id="analyticsExtraGrid"></div>
+      <div class="stats-grid" id="analyticsExtraGrid" style="grid-template-columns:repeat(3,minmax(0,1fr));"></div>
     </section>
 
     <!-- View 3: 后端运维监控 -->
@@ -701,12 +846,12 @@ export function renderAdminBoardHtml(): string {
     <!-- View 4: 多层环境变量配置中心 -->
     <section class="view-section" id="view-config">
       <div class="layer-banner">
-        <div class="layer-pill-card" style="border-color:rgba(124,58,237,0.35);">
+        <div class="layer-pill-card" style="border-color:rgba(124,58,237,0.32);">
           <span class="badge badge-override">Layer 3 · 最高优先级</span>
           <div style="font-weight:700;margin-top:6px;">LMDB 运行时热覆写</div>
           <div class="kv-line">在此页面保存后立即生效、免重启，并持久化在 LMDB 中。</div>
         </div>
-        <div class="layer-pill-card" style="border-color:rgba(0,174,236,0.35);">
+        <div class="layer-pill-card" style="border-color:rgba(0,174,236,0.32);">
           <span class="badge badge-env">Layer 2 · 中间优先级</span>
           <div style="font-weight:700;margin-top:6px;">服务器 .env 环境变量</div>
           <div class="kv-line">位于 <code>server/.env</code>，清除覆写后自动回退到此层。</div>
@@ -727,39 +872,19 @@ export function renderAdminBoardHtml(): string {
 
   <script>
     (() => {
+      const ACCOUNT_PAGE_SIZE = 20;
       const state = {
         authenticated: false,
         view: 'reviews',
         subtab: 'records',
         range: 'hour',
+        accountPage: 1,
         snapshot: null,
         ops: null,
         configItems: null,
         es: null,
         reconnectTimer: null,
         tickTimer: null,
-      };
-
-      const PLATFORM_LABEL = { bilibili: 'B 站', douyin: '抖音', xiaohongshu: '小红书' };
-      const PLATFORM_CLASS = { bilibili: 'badge-bili', douyin: 'badge-douyin', xiaohongshu: 'badge-xhs' };
-      const ENTRY_LABEL = { comment: '评论举报', profile: '主页举报', official: '官方 AI 巡检', manual: '人工审核' };
-      const CATEGORY_LABEL = { ai: 'AI 账号/评论', ad: '广告账号', scam: '诈骗引流' };
-      const CATEGORY_CLASS = { ai: 'badge-ai', ad: 'badge-ad', scam: 'badge-scam' };
-      const WHITELIST_LABEL = { video_owner: '当前视频 UP 主', level_6: 'LV6 满级账号', high_followers: '粉丝数 > 100' };
-      const STAGE_META = {
-        received: { text: '已收到提交', cls: 'badge-running' },
-        verifying_origin: { text: '源站核验中', cls: 'badge-running' },
-        checking_official: { text: '核查官方 AI 标识中', cls: 'badge-running' },
-        checking_quorum: { text: '统计独立人数中', cls: 'badge-running' },
-        llm_reviewing: { text: '大模型复核中', cls: 'badge-running' },
-        approved_shared: { text: '已通过 · 已入共享池', cls: 'badge-ok' },
-        manual_removed: { text: '已人工移出共享池', cls: 'badge-muted' },
-        quorum_pending: { text: '等待第 2 名独立用户', cls: 'badge-pending' },
-        whitelisted: { text: '白名单拦截放行', cls: 'badge-muted' },
-        unverified: { text: '核验未通过', cls: 'badge-fail' },
-        not_official_ai: { text: '未命中官方标识', cls: 'badge-muted' },
-        unavailable: { text: '空间接口暂不可用', cls: 'badge-fail' },
-        failed: { text: '审核异常', cls: 'badge-fail' },
       };
 
       const el = (id) => document.getElementById(id);
@@ -771,18 +896,6 @@ export function renderAdminBoardHtml(): string {
         node.textContent = text;
         node.className = 'toast show' + (isErr ? ' err' : '');
         toastTimer = setTimeout(() => { node.className = 'toast'; toastTimer = null; }, 3200);
-      }
-      function formatTime(ts) {
-        if (!ts) return '历史记录';
-        const d = new Date(ts);
-        const pad = (n) => String(n).padStart(2, '0');
-        return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate())
-          + ' ' + pad(d.getHours()) + ':' + pad(d.getMinutes()) + ':' + pad(d.getSeconds());
-      }
-      function formatDuration(ms) {
-        if (!Number.isFinite(ms) || ms < 0) return '-';
-        if (ms < 1000) return ms + 'ms';
-        return (ms / 1000).toFixed(2) + 's';
       }
       function formatBytes(bytes) {
         if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
@@ -803,20 +916,8 @@ export function renderAdminBoardHtml(): string {
         if (platform === 'douyin') return 'https://www.douyin.com/user/' + encodeURIComponent(authorId);
         return 'https://www.xiaohongshu.com/user/profile/' + encodeURIComponent(authorId);
       }
-      function sourceText(reason) {
-        if (!reason) return '';
-        const head = String(reason).split(':')[0];
-        if (head === 'manual') return '人工审核入池';
-        if (head === 'manual_removed') return '已人工移出共享池';
-        if (head === 'llm') return '大模型复核通过';
-        if (head === 'quorum') return '双人独立举报通过';
-        if (head === 'bili_official') return 'B 站官方 AI 标识';
-        if (head === 'already_shared') return '此前已在共享池';
-        if (head === 'quorum_pending') return '待第 2 位独立用户';
-        if (head === 'whitelisted') return '命中白名单';
-        return reason;
-      }
 
+      ${SHARED_FORMATTERS_JS}
       ${SHARED_CHART_JS}
 
       function setShell(loggedIn) {
@@ -824,12 +925,10 @@ export function renderAdminBoardHtml(): string {
         el('loginShell').style.display = loggedIn ? 'none' : 'flex';
         el('adminShell').style.display = loggedIn ? 'block' : 'none';
       }
-
       function stopStream() {
         if (state.es) { state.es.close(); state.es = null; }
         if (state.reconnectTimer) { clearTimeout(state.reconnectTimer); state.reconnectTimer = null; }
       }
-
       function getLiveAccount(platform, authorId) {
         const key = platform + ':' + authorId;
         return (state.snapshot?.accounts || []).find((a) => a.key === key) || null;
@@ -887,6 +986,8 @@ export function renderAdminBoardHtml(): string {
         else if (typeof record.reporters === 'number') {
           const thr = record.threshold || 2;
           s3 = { name: '3. 白名单 / 人数', cls: record.reporters >= thr ? 'done' : 'warn', desc: '独立举报 ' + record.reporters + ' / ' + thr };
+        } else if (st === 'unverified' || st === 'unavailable') {
+          s3 = { name: '3. 白名单 / 人数', cls: 'skip', desc: '前置核验终止' };
         }
         let s4 = { name: '4. 大模型复核', cls: 'skip', desc: '未触发' };
         if (st === 'llm_reviewing') s4 = { name: '4. 大模型复核', cls: 'active', desc: (record.llm?.model || 'LLM') + ' 推理中…' };
@@ -914,13 +1015,12 @@ export function renderAdminBoardHtml(): string {
         el('adminSubStatus').textContent = (summary.llmEnabled ? '大模型：' + (summary.llmModel || '已启用') : '未配置大模型（纯双人模式）') + ' · 最近同步 ' + formatTime(summary.serverTime);
 
         el('statsGrid').innerHTML = [
-          '<div class="stat-card ' + (summary.inProgressCount > 0 ? 'active-highlight' : '') + '"><div class="stat-label">正在审核中（实时）</div><div class="stat-value" style="color:' + (summary.inProgressCount > 0 ? 'var(--pink)' : 'var(--text)') + '">' + summary.inProgressCount + '</div><div class="stat-sub">实时提交流水共 ' + summary.recentSubmissionCount + ' 条</div></div>',
-          '<div class="stat-card"><div class="stat-label">等待第 2 位独立用户</div><div class="stat-value" style="color:var(--amber)">' + summary.pendingQuorumAccounts + '</div><div class="stat-sub">可直接在下方人工确认入池</div></div>',
+          '<div class="stat-card ' + (summary.inProgressCount > 0 ? 'active-highlight' : '') + '"><div class="stat-label">正在审核中（实时）</div><div class="stat-value" style="color:' + (summary.inProgressCount > 0 ? 'var(--pink-text)' : 'var(--text)') + '">' + summary.inProgressCount + '</div><div class="stat-sub">实时提交流水共 ' + summary.recentSubmissionCount + ' 条</div></div>',
+          '<div class="stat-card"><div class="stat-label">等待第 2 位独立用户</div><div class="stat-value" style="color:var(--amber-bright)">' + summary.pendingQuorumAccounts + '</div><div class="stat-sub">可直接在下方人工确认入池</div></div>',
           '<div class="stat-card"><div class="stat-label">共享屏蔽池总账号</div><div class="stat-value" style="color:var(--green)">' + st.total + '</div><div class="stat-sub">B 站 ' + st.bilibili + ' · 抖音 ' + st.douyin + ' · 小红书 ' + st.xiaohongshu + '</div></div>',
-          '<div class="stat-card"><div class="stat-label">分类分布（AI / 广告 / 诈骗）</div><div class="stat-value">' + st.byCategory.ai + ' / ' + st.byCategory.ad + ' / ' + st.byCategory.scam + '</div><div class="stat-sub">模型平均耗时 ' + (analytics.llmStats.avgLatencyMs ? formatDuration(analytics.llmStats.avgLatencyMs) : '-') + '</div></div>',
+          '<div class="stat-card"><div class="stat-label">分类分布（AI / 广告 / 诈骗）</div><div class="stat-value"><span>' + st.byCategory.ai + '</span><span class="stat-slash">/</span><span>' + st.byCategory.ad + '</span><span class="stat-slash">/</span><span>' + st.byCategory.scam + '</span></div><div class="stat-sub">模型平均耗时 ' + formatDuration(analytics.llmStats.avgLatencyMs) + '</div></div>',
         ].join('');
 
-        // 渲染审核列表
         const pf = el('filterPlatform').value;
         const ef = el('filterEntry').value;
         const cf = el('filterCategory').value;
@@ -961,13 +1061,11 @@ export function renderAdminBoardHtml(): string {
             if (acc.isVideoOwner) accMeta.push('UP 主');
             if (acc.isOfficialAi) accMeta.push('官方 AI 标记');
             let contentHtml = '<div class="kv-line">无正文</div>';
-            if (sub.commentText) {
-              contentHtml = '<div class="comment-body">' + esc(sub.commentText) + '</div>';
-            } else if (sub.recentWorks && sub.recentWorks.length) {
-              contentHtml = '<ul class="works-list">' + sub.recentWorks.map((w) => '<li>' + esc(w) + '</li>').join('') + '</ul>';
-            }
+            if (sub.commentText) contentHtml = '<div class="comment-body">' + esc(sub.commentText) + '</div>';
+            else if (sub.recentWorks && sub.recentWorks.length) contentHtml = '<ul class="works-list">' + sub.recentWorks.map((w) => '<li>' + esc(w) + '</li>').join('') + '</ul>';
             const stepsHtml = buildSteps(record).map((s) => '<div class="step ' + s.cls + '"><div class="step-name">' + esc(s.name) + '</div><div class="step-desc">' + esc(s.desc) + '</div></div>').join('');
             const tlHtml = (record.timeline || []).map((t) => '<li><span class="timeline-time">' + formatTime(t.at) + '</span><strong>' + esc(t.label) + '</strong>' + (t.detail ? ' — ' + esc(t.detail) : '') + '</li>').join('');
+            const hasNick = Boolean(acc.nickname && acc.nickname !== record.authorId);
             return '<div class="card ' + (running ? 'in-progress' : '') + '">'
               + '<div class="card-header"><div class="badges">'
                 + '<span class="badge ' + (PLATFORM_CLASS[record.platform] || '') + '">' + esc(PLATFORM_LABEL[record.platform] || record.platform) + '</span>'
@@ -976,9 +1074,9 @@ export function renderAdminBoardHtml(): string {
                 + '<span class="badge ' + sm.cls + '">' + (running ? '<span class="pulse-dot"></span>' : '') + esc(sm.text) + '</span>'
               + '</div><div class="meta-time">' + formatTime(record.createdAt) + ' · 耗时 ' + formatDuration(elapsed) + ' · ' + esc(record.reporterTag) + '</div></div>'
               + '<div class="card-grid">'
-                + '<div class="info-box"><div class="info-title"><span>被举报账号信息</span><a href="' + profileUrl(record.platform, record.authorId) + '" target="_blank" rel="noopener noreferrer">打开主页 ↗</a></div>'
-                  + '<div class="account-name">' + esc(acc.nickname || '（未提供昵称）') + '</div>'
-                  + '<div class="kv-line">ID：<code>' + esc(record.authorId) + '</code>' + (accMeta.length ? ' · ' + esc(accMeta.join(' · ')) : '') + '</div>'
+                + '<div class="info-box"><div class="info-title"><span>被举报账号信息</span><a href="' + profileUrl(record.platform, record.authorId) + '" target="_blank" rel="noopener noreferrer">主页 ↗</a></div>'
+                  + (hasNick ? '<div class="account-name">' + esc(acc.nickname) + '</div>' : '')
+                  + '<div class="kv-line">ID：<span class="id-chip"><code title="' + esc(record.authorId) + '">' + esc(compactId(record.authorId, 24)) + '</code><button class="btn btn-ghost" type="button" data-copy-id="' + esc(record.authorId) + '">复制</button></span>' + (accMeta.length ? ' · ' + esc(accMeta.join(' · ')) : '') + '</div>'
                   + (acc.sign ? '<div class="kv-line">简介：' + esc(acc.sign) + '</div>' : '')
                 + '</div>'
                 + '<div class="info-box"><div class="info-title"><span>提交内容</span><span>' + (record.entryType === 'profile' ? '主页近期作品' : '评论 / 动作明细') + '</span></div>' + contentHtml + '</div>'
@@ -989,61 +1087,65 @@ export function renderAdminBoardHtml(): string {
             + '</div>';
           }).join('') : '<div class="empty-state">暂无匹配的实时提交流水。</div>';
         } else {
-          const list = (accounts || []).filter((a) => matchItem(a, true));
-          el('reviewList').innerHTML = list.length ? list.map((acc) => {
-            const sm = STAGE_META[acc.latestStage] || { text: acc.latestStage, cls: 'badge-muted' };
-            const thr = acc.threshold || 2;
-            const pct = Math.min(100, Math.round(((acc.reporters || 0) / thr) * 100));
-            return '<div class="card ' + (acc.inProgress ? 'in-progress' : '') + '">'
-              + '<div class="card-header"><div class="badges">'
-                + '<span class="badge ' + (PLATFORM_CLASS[acc.platform] || '') + '">' + esc(PLATFORM_LABEL[acc.platform] || acc.platform) + '</span>'
-                + '<span class="badge ' + (CATEGORY_CLASS[acc.category] || '') + '">' + esc(CATEGORY_LABEL[acc.category] || acc.category) + '</span>'
-                + '<span class="badge ' + sm.cls + '">' + esc(sm.text) + '</span>'
-                + (acc.shared ? '<span class="badge badge-ok">共享池生效中</span>' : '')
-              + '</div><div class="quorum-bar"><span>独立举报 ' + (acc.reporters || 0) + ' / ' + thr + '</span><span class="quorum-track"><span class="quorum-fill ' + (acc.shared || (acc.reporters || 0) >= thr ? 'full' : '') + '" style="width:' + (acc.shared ? 100 : pct) + '%"></span></span></div></div>'
-              + '<div class="card-grid">'
-                + '<div class="info-box"><div class="info-title"><span>账号画像</span><a href="' + esc(acc.profileUrl) + '" target="_blank" rel="noopener noreferrer">打开主页 ↗</a></div>'
-                  + '<div class="account-name">' + esc(acc.nickname || acc.authorId) + '</div>'
-                  + '<div class="kv-line">ID：<code>' + esc(acc.authorId) + '</code>' + (acc.level != null ? ' · LV' + acc.level : '') + (acc.follower != null ? ' · 粉丝 ' + acc.follower : '') + '</div>'
-                  + (acc.sign ? '<div class="kv-line">简介：' + esc(acc.sign) + '</div>' : '')
+          const allAccounts = (accounts || []).filter((a) => matchItem(a, true));
+          if (!allAccounts.length) {
+            el('reviewList').innerHTML = '<div class="empty-state">暂无匹配账号。</div>';
+          } else {
+            const totalPages = Math.max(1, Math.ceil(allAccounts.length / ACCOUNT_PAGE_SIZE));
+            if (state.accountPage > totalPages) state.accountPage = totalPages;
+            const pageItems = allAccounts.slice((state.accountPage - 1) * ACCOUNT_PAGE_SIZE, state.accountPage * ACCOUNT_PAGE_SIZE);
+            el('reviewList').innerHTML = pageItems.map((acc) => {
+              const sm = STAGE_META[acc.latestStage] || { text: acc.latestStage, cls: 'badge-muted' };
+              const thr = acc.threshold || 2;
+              const pct = Math.min(100, Math.round(((acc.reporters || 0) / thr) * 100));
+              const hasNick = Boolean(acc.nickname && acc.nickname !== acc.authorId);
+              return '<div class="card ' + (acc.inProgress ? 'in-progress' : '') + '">'
+                + '<div class="card-header"><div class="badges">'
+                  + '<span class="badge ' + (PLATFORM_CLASS[acc.platform] || '') + '">' + esc(PLATFORM_LABEL[acc.platform] || acc.platform) + '</span>'
+                  + '<span class="badge ' + (CATEGORY_CLASS[acc.category] || '') + '">' + esc(CATEGORY_LABEL[acc.category] || acc.category) + '</span>'
+                  + '<span class="badge ' + (acc.shared ? 'badge-ok' : sm.cls) + '">' + (acc.shared ? '共享池生效中' : esc(sm.text)) + '</span>'
+                + '</div><div class="quorum-bar"><span>独立举报 ' + (acc.reporters || 0) + ' / ' + thr + '</span><span class="quorum-track"><span class="quorum-fill ' + (acc.shared || (acc.reporters || 0) >= thr ? 'full' : '') + '" style="width:' + (acc.shared ? 100 : pct) + '%"></span></span></div></div>'
+                + '<div class="card-grid">'
+                  + '<div class="info-box"><div class="info-title"><span>账号画像</span><a href="' + esc(acc.profileUrl) + '" target="_blank" rel="noopener noreferrer">主页 ↗</a></div>'
+                    + (hasNick ? '<div class="account-name">' + esc(acc.nickname) + '</div>' : '')
+                    + '<div class="kv-line">ID：<span class="id-chip"><code title="' + esc(acc.authorId) + '">' + esc(compactId(acc.authorId, 24)) + '</code><button class="btn btn-ghost" type="button" data-copy-id="' + esc(acc.authorId) + '">复制</button></span>' + (acc.level != null ? ' · LV' + acc.level : '') + (acc.follower != null ? ' · 粉丝 ' + acc.follower : '') + '</div>'
+                    + (acc.sign ? '<div class="kv-line">简介：' + esc(acc.sign) + '</div>' : '')
+                  + '</div>'
+                  + '<div class="info-box"><div class="info-title"><span>最近关联内容</span><span>' + formatTime(acc.updatedAt) + '</span></div>'
+                    + (acc.latestCommentText ? '<div class="comment-body">' + esc(acc.latestCommentText) + '</div>' : '<div class="kv-line">' + (acc.historicalOnly ? '看板启用前已有库内记录' : '暂无正文') + '</div>')
+                  + '</div>'
                 + '</div>'
-                + '<div class="info-box"><div class="info-title"><span>最近关联内容</span><span>' + formatTime(acc.updatedAt) + '</span></div>'
-                  + (acc.latestCommentText ? '<div class="comment-body">' + esc(acc.latestCommentText) + '</div>' : '<div class="kv-line">' + (acc.historicalOnly ? '看板启用前已有库内记录' : '暂无正文') + '</div>')
-                + '</div>'
-              + '</div>'
-              + renderManualBar(acc.platform, acc.authorId, acc.category, acc.nickname)
-            + '</div>';
-          }).join('') : '<div class="empty-state">暂无匹配账号。</div>';
+                + renderManualBar(acc.platform, acc.authorId, acc.category, acc.nickname)
+              + '</div>';
+            }).join('')
+            + '<div class="card" style="padding:0;overflow:hidden;"><div class="pagination" style="border-top:0;">'
+              + '<span>共 <strong>' + allAccounts.length + '</strong> 个账号 · 第 ' + state.accountPage + ' / ' + totalPages + ' 页</span>'
+              + '<div class="pagination-btns">'
+                + '<button class="btn btn-sm" type="button" data-acc-page="' + (state.accountPage - 1) + '"' + (state.accountPage <= 1 ? ' disabled' : '') + '>上一页</button>'
+                + '<button class="btn btn-sm" type="button" data-acc-page="' + (state.accountPage + 1) + '"' + (state.accountPage >= totalPages ? ' disabled' : '') + '>下一页</button>'
+              + '</div></div></div>';
+          }
         }
 
         // 渲染分析视图图表
         const buckets = state.range === 'day' ? analytics.daily14 : analytics.hourly24;
-        el('adminTrendChart').innerHTML = renderTrendSvg(buckets, state.range);
-        const catSegs = [
-          { label: 'AI 账号/评论', value: st.byCategory.ai, color: '#ff6699' },
-          { label: '广告账号', value: st.byCategory.ad, color: '#f59e0b' },
-          { label: '诈骗引流', value: st.byCategory.scam, color: '#ef4444' },
-        ];
+        const sumSub = buckets.reduce((s, b) => s + (b.submitted || 0), 0);
+        const sumApp = buckets.reduce((s, b) => s + (b.approved || 0), 0);
+        el('adminTrendHint').textContent = (state.range === 'day' ? '近 14 天' : '近 24 小时') + '累计提交 ' + sumSub + ' · 入池 ' + sumApp;
+        renderTrendChart(el('adminTrendChart'), buckets, state.range, 'adm');
+
+        const { catSegs, catLegendHtml, channelBarsHtml } = renderDistributionBars(st, analytics.sharedByChannel);
         el('adminDonutChart').innerHTML = renderDonutSvg(catSegs, '共享池总数', st.total);
-        el('adminDonutLegend').innerHTML = catSegs.map((s) => {
-          const pct = st.total > 0 ? Math.round((s.value / st.total) * 100) : 0;
-          return '<div><div class="bar-row-head"><span>' + s.label + '</span><strong>' + s.value + ' (' + pct + '%)</strong></div><div class="bar-track"><div class="bar-fill" style="width:' + pct + '%;background:' + s.color + '"></div></div></div>';
-        }).join('');
-        const ch = analytics.sharedByChannel;
-        const chTotal = Math.max(1, st.total);
-        el('adminChannelBars').innerHTML = [
-          { label: '大模型复核入池', value: ch.llm, color: '#ff6699' },
-          { label: '双人独立举报', value: ch.quorum, color: '#00aeec' },
-          { label: 'B 站官方 AI 标识', value: ch.bili_official, color: '#7c3aed' },
-          { label: '人工审核入池', value: ch.manual, color: '#16a34a' },
-        ].map((c) => '<div><div class="bar-row-head"><span>' + c.label + '</span><span>' + c.value + '</span></div><div class="bar-track"><div class="bar-fill" style="width:' + Math.round((c.value / chTotal) * 100) + '%;background:' + c.color + '"></div></div></div>').join('');
+        el('adminDonutLegend').innerHTML = catLegendHtml;
+        el('adminChannelTotalTag').textContent = '共 ' + st.total + ' 个账号';
+        el('adminChannelBars').innerHTML = channelBarsHtml;
 
         const ls = analytics.llmStats;
         const re = analytics.recentByEntry;
         el('analyticsExtraGrid').innerHTML = [
           '<div class="stat-card"><div class="stat-label">近期大模型复核次数</div><div class="stat-value">' + ls.invocations + '</div><div class="stat-sub">通过 ' + ls.approved + ' 次（通过率 ' + (ls.invocations ? Math.round((ls.approved / ls.invocations) * 100) : 0) + '%）</div></div>',
-          '<div class="stat-card"><div class="stat-label">大模型平均 / P95 耗时</div><div class="stat-value">' + formatDuration(ls.avgLatencyMs) + ' / ' + formatDuration(ls.p95LatencyMs) + '</div><div class="stat-sub">基于最近 200 条审核流水实测统计</div></div>',
-          '<div class="stat-card"><div class="stat-label">近期入口分布</div><div class="stat-value">' + re.comment + ' / ' + re.profile + ' / ' + re.official + ' / ' + re.manual + '</div><div class="stat-sub">评论 · 主页 · 官方巡检 · 人工操作</div></div>',
+          '<div class="stat-card"><div class="stat-label">大模型平均 / P95 耗时</div><div class="stat-value"><span>' + formatDuration(ls.avgLatencyMs) + '</span><span class="stat-slash">/</span><span>' + formatDuration(ls.p95LatencyMs) + '</span></div><div class="stat-sub">基于最近 200 条审核流水实测统计</div></div>',
+          '<div class="stat-card"><div class="stat-label">近期入口分布</div><div class="stat-value"><span>' + re.comment + '</span><span class="stat-slash">/</span><span>' + re.profile + '</span><span class="stat-slash">/</span><span>' + re.official + '</span><span class="stat-slash">/</span><span>' + re.manual + '</span></div><div class="stat-sub">评论 · 主页 · 官方巡检 · 人工操作</div></div>',
         ].join('');
       }
 
@@ -1059,14 +1161,14 @@ export function renderAdminBoardHtml(): string {
           '<div class="panel"><div class="panel-header"><h3 class="panel-title">进程与主机资源</h3><span class="badge badge-ok">运行中</span></div>'
             + '<div class="kv-line">连续运行时长：<strong>' + esc(formatUptime(o.uptimeSeconds)) + '</strong></div>'
             + '<div class="kv-line">CPU 核心：<strong>' + o.cpuCount + ' 核</strong> · Load (1/5/15m)：<code>' + o.loadAvg.join(' / ') + '</code></div>'
-            + '<div class="metric-bars">'
-              + '<div><div class="bar-row-head"><span>进程 Heap 内存</span><span>' + formatBytes(o.memory.processHeapUsedBytes) + ' / ' + formatBytes(o.memory.processHeapTotalBytes) + ' (RSS ' + formatBytes(o.memory.processRssBytes) + ')</span></div><div class="bar-track"><div class="bar-fill" style="width:' + heapPct + '%;background:#ff6699"></div></div></div>'
-              + '<div><div class="bar-row-head"><span>主机总内存占用</span><span>' + formatBytes(sysUsed) + ' / ' + formatBytes(o.memory.systemTotalBytes) + ' (' + sysPct + '%)</span></div><div class="bar-track"><div class="bar-fill" style="width:' + sysPct + '%;background:#00aeec"></div></div></div>'
+            + '<div class="metric-bars" style="margin-top:12px;">'
+              + '<div><div class="bar-row-head"><span>进程 Heap 内存</span><span class="bar-row-val">' + formatBytes(o.memory.processHeapUsedBytes) + ' / ' + formatBytes(o.memory.processHeapTotalBytes) + ' (RSS ' + formatBytes(o.memory.processRssBytes) + ')</span></div><div class="bar-track"><div class="bar-fill" style="width:' + heapPct + '%;background:#ff6699"></div></div></div>'
+              + '<div><div class="bar-row-head"><span>主机总内存占用</span><span class="bar-row-val">' + formatBytes(sysUsed) + ' / ' + formatBytes(o.memory.systemTotalBytes) + ' (' + sysPct + '%)</span></div><div class="bar-track"><div class="bar-fill" style="width:' + sysPct + '%;background:#0ea5e9"></div></div></div>'
             + '</div></div>',
           '<div class="panel"><div class="panel-header"><h3 class="panel-title">LMDB 存储库存</h3><span class="badge badge-entry">' + formatBytes(o.database.diskBytes) + '</span></div>'
             + '<div class="kv-line">数据目录：<code>' + esc(o.database.dbPath) + '</code></div>'
-            + '<div class="kv-line">总键数：<strong>' + o.database.totalKeys + '</strong> · 已登记扩展客户端：<strong>' + o.database.installedClients + '</strong></div>'
-            + '<div class="kv-line">视频广告缓存：<strong>' + o.database.videoAdCache + '</strong> · AI 文案评分：<strong>' + o.database.aiScriptCache + '</strong> · 人工标注：<strong>' + o.database.aiScriptLabels + '</strong></div>'
+            + '<div class="kv-line">总键数：<strong class="num">' + o.database.totalKeys.toLocaleString() + '</strong> · 已登记扩展客户端：<strong class="num">' + o.database.installedClients.toLocaleString() + '</strong></div>'
+            + '<div class="kv-line">视频广告缓存：<strong class="num">' + o.database.videoAdCache.toLocaleString() + '</strong> · AI 文案评分：<strong class="num">' + o.database.aiScriptCache.toLocaleString() + '</strong> · 人工标注：<strong class="num">' + o.database.aiScriptLabels.toLocaleString() + '</strong></div>'
             + '<div class="kv-line">共享屏蔽池：B 站 <strong>' + o.database.sharedBilibili + '</strong> · 抖音 <strong>' + o.database.sharedDouyin + '</strong> · 小红书 <strong>' + o.database.sharedXiaohongshu + '</strong></div>'
             + '<div class="kv-line">持久化审核流水：<strong>' + o.database.reviewAudits + '</strong> · 运行时覆写配置：<strong>' + o.database.runtimeOverrides + '</strong></div></div>',
           '<div class="panel"><div class="panel-header"><h3 class="panel-title">并发队列与实时连接</h3><span class="badge badge-running">Live</span></div>'
@@ -1087,7 +1189,7 @@ export function renderAdminBoardHtml(): string {
           { key: 'llm', title: '大模型复核配置（热生效）' },
           { key: 'review', title: '审核策略与限流（热生效）' },
           { key: 'board', title: '看板公开访问控制（热生效）' },
-          { key: 'infra', title: '基础设施配置（只读 · 需在 .env 与 systemd 中修改）' },
+          { key: 'infra', title: '基础设施配置（只读 · 需在 .env 与容器配置中修改）' },
         ];
         const sourceBadge = (s) => {
           if (s === 'override') return '<span class="badge badge-override">生效层：运行时覆写 (LMDB)</span>';
@@ -1199,7 +1301,6 @@ export function renderAdminBoardHtml(): string {
         connectAdminStream();
       }
 
-      // 启动时检测 HttpOnly 会话是否已登录
       async function bootstrap() {
         try {
           const res = await fetch('/reviews/admin/api/me', { credentials: 'same-origin', cache: 'no-store' });
@@ -1209,11 +1310,8 @@ export function renderAdminBoardHtml(): string {
             setShell(false);
             return;
           }
-          if (payload.data?.authenticated) {
-            await enterAdmin();
-          } else {
-            setShell(false);
-          }
+          if (payload.data?.authenticated) await enterAdmin();
+          else setShell(false);
         } catch {
           setShell(false);
         }
@@ -1234,9 +1332,7 @@ export function renderAdminBoardHtml(): string {
             body: JSON.stringify({ password: pwd }),
           });
           const payload = await res.json().catch(() => ({}));
-          if (!res.ok || !payload.success) {
-            throw new Error(payload.error || ('登录失败 HTTP ' + res.status));
-          }
+          if (!res.ok || !payload.success) throw new Error(payload.error || ('登录失败 HTTP ' + res.status));
           el('passwordInput').value = '';
           await enterAdmin();
           showToast('管理员登录成功');
@@ -1270,6 +1366,7 @@ export function renderAdminBoardHtml(): string {
           el('view-' + state.view).classList.add('active');
           if (state.view === 'ops') void loadOps();
           if (state.view === 'config') void loadConfig();
+          if (state.view === 'analytics') renderReviewsAndAnalytics();
         });
       });
 
@@ -1278,6 +1375,7 @@ export function renderAdminBoardHtml(): string {
           document.querySelectorAll('.tab[data-subtab]').forEach((b) => b.classList.remove('active'));
           btn.classList.add('active');
           state.subtab = btn.dataset.subtab;
+          state.accountPage = 1;
           renderReviewsAndAnalytics();
         });
       });
@@ -1292,8 +1390,9 @@ export function renderAdminBoardHtml(): string {
       });
 
       ['filterPlatform', 'filterEntry', 'filterCategory', 'filterState', 'filterQuery'].forEach((id) => {
-        el(id).addEventListener('input', renderReviewsAndAnalytics);
-        el(id).addEventListener('change', renderReviewsAndAnalytics);
+        const handler = () => { state.accountPage = 1; renderReviewsAndAnalytics(); };
+        el(id).addEventListener('input', handler);
+        el(id).addEventListener('change', handler);
       });
 
       el('quickAddForm').addEventListener('submit', async (evt) => {
@@ -1312,13 +1411,27 @@ export function renderAdminBoardHtml(): string {
           if (data.snapshot) { state.snapshot = data.snapshot; renderReviewsAndAnalytics(); }
           el('qaAuthorId').value = '';
           el('qaNote').value = '';
-          showToast('已直接人工入池：' + (PLATFORM_LABEL[platform] || platform) + ' ' + authorId);
+          showToast('已直接人工入池：' + (PLATFORM_LABEL[platform] || platform) + ' ' + compactId(authorId, 20));
         } catch (err) {
           showToast(err.message || '人工入池失败', true);
         }
       });
 
       el('reviewList').addEventListener('click', async (evt) => {
+        const copyBtn = evt.target && evt.target.closest ? evt.target.closest('button[data-copy-id]') : null;
+        if (copyBtn) {
+          const text = copyBtn.dataset.copyId || '';
+          if (navigator.clipboard) {
+            void navigator.clipboard.writeText(text).then(() => showToast('已复制账号 ID：' + compactId(text, 24)));
+          }
+          return;
+        }
+        const pageBtn = evt.target && evt.target.closest ? evt.target.closest('button[data-acc-page]') : null;
+        if (pageBtn && !pageBtn.disabled) {
+          state.accountPage = Math.max(1, Number(pageBtn.dataset.accPage || 1));
+          renderReviewsAndAnalytics();
+          return;
+        }
         const btn = evt.target && evt.target.closest ? evt.target.closest('button[data-manual-action]') : null;
         if (!btn) return;
         const action = btn.dataset.manualAction;
@@ -1343,7 +1456,7 @@ export function renderAdminBoardHtml(): string {
             body: JSON.stringify({ platform, authorId, category }),
           });
           if (data.snapshot) { state.snapshot = data.snapshot; renderReviewsAndAnalytics(); }
-          showToast(action === 'approve' ? ('已人工确认入池：' + name) : ('已移出共享池：' + name));
+          showToast(action === 'approve' ? ('已人工确认入池：' + compactId(name, 20)) : ('已移出共享池：' + compactId(name, 20)));
         } catch (err) {
           btn.disabled = false;
           btn.textContent = orig;
