@@ -229,7 +229,7 @@ export default {
 
     // GET /health（及 / 兼容）健康检查，与 server/ 保持完全一致
     if (request.method === 'GET' && (url.pathname === '/health' || url.pathname === '/')) {
-      return jsonResponse({ success: true, data: { service: 'videoadguard-cache-server', version: DATA_VERSION } });
+      return jsonResponse({ success: true, data: { service: 'videoaiguard-server', version: DATA_VERSION } });
     }
 
     // 兼容扩展签名注册与会话探活

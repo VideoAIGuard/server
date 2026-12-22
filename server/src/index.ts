@@ -66,7 +66,7 @@ function errorResponse(res: express.Response, message: string, status = 400): vo
 
 // 健康检查（/health 为标准探活路径，保留 / 兼容）
 app.get(['/', '/health'], (_req, res) => {
-  res.json({ success: true, data: { service: 'videoadguard-cache-server', version: DATA_VERSION } });
+  res.json({ success: true, data: { service: 'videoaiguard-server', version: DATA_VERSION } });
 });
 
 // 后台 AI 审核实时监控面板（独立使用 REVIEW_BOARD_TOKEN 鉴权）

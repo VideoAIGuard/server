@@ -32,7 +32,7 @@ cp .env.example .env
 ```bash
 docker compose up -d
 curl http://127.0.0.1:8787/health
-# 正常返回：{"success":true,"data":{"service":"videoadguard-cache-server","version":1}}
+# 正常返回：{"success":true,"data":{"service":"videoaiguard-server","version":1}}
 ```
 
 数据默认持久化在当前目录的 `./data/cache.lmdb`。

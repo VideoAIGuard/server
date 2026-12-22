@@ -81,7 +81,7 @@ describe('自建缓存服务 API', () => {
   it('健康检查 /health 与 / 均返回服务信息', async () => {
     const health = await request(appWithDb).get('/health');
     expect(health.status).toBe(200);
-    expect(health.body).toEqual({ success: true, data: { service: 'videoadguard-cache-server', version: 1 } });
+    expect(health.body).toEqual({ success: true, data: { service: 'videoaiguard-server', version: 1 } });
 
     const root = await request(appWithDb).get('/');
     expect(root.status).toBe(200);

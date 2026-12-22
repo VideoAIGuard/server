@@ -32,14 +32,14 @@ describe('Cloudflare Worker 功能同步与三分类评论复核', () => {
     expect(health.status).toBe(200);
     expect(await health.json()).toEqual({
       success: true,
-      data: { service: 'videoadguard-cache-server', version: 1 },
+      data: { service: 'videoaiguard-server', version: 1 },
     });
 
     const root = await worker.fetch(new Request('https://cf.example.com/'), env);
     expect(root.status).toBe(200);
     expect(await root.json()).toEqual({
       success: true,
-      data: { service: 'videoadguard-cache-server', version: 1 },
+      data: { service: 'videoaiguard-server', version: 1 },
     });
 
     const session = await worker.fetch(new Request('https://cf.example.com/api/session'), env);
