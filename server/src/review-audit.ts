@@ -20,7 +20,7 @@ import {
 } from './comment-review-core';
 import { getEnvReviewModelConfig } from './comment-review-model';
 
-export type ReviewEntryType = 'comment' | 'profile' | 'official';
+export type ReviewEntryType = 'comment' | 'profile' | 'official' | 'manual';
 
 export type ReviewAuditStage =
   | 'received'
@@ -29,6 +29,7 @@ export type ReviewAuditStage =
   | 'checking_quorum'
   | 'llm_reviewing'
   | 'approved_shared'
+  | 'manual_removed'
   | 'quorum_pending'
   | 'whitelisted'
   | 'unverified'
@@ -290,6 +291,64 @@ export function updateReviewAudit(
   return record;
 }
 
+/** 记录一次管理员人工审核操作（立即入池或移出共享池），继承已有画像信息并即时广播。 */
+export function recordManualReviewAction(input: {
+  platform: ProfileReviewPlatform;
+  authorId: string;
+  action: 'approve' | 'remove';
+  category: CommentBlockCategory;
+  note?: string;
+}): ReviewAuditRecord {
+  const now = Date.now();
+  const modelConfig = getEnvReviewModelConfig();
+  const llmEnabled = isLlmReviewConfigured(modelConfig);
+
+  // 从历史流水回填已采集过的账号画像，便于人工操作流水保持完整上下文
+  const prior = listRecentReviewAudits(300).find(
+    (item) => item.platform === input.platform && item.authorId === input.authorId,
+  );
+  const categoryLabel = input.category === 'ad' ? '广告账号' : input.category === 'scam' ? '诈骗引流' : 'AI 账号/评论';
+  const stage: ReviewAuditStage = input.action === 'approve' ? 'approved_shared' : 'manual_removed';
+  const label = input.action === 'approve' ? '人工确认 · 立即加入共享池' : '人工移出 · 已从共享池移除';
+  const detailBase = input.action === 'approve'
+    ? `管理员人工确认为「${categoryLabel}」并立即入池`
+    : '管理员已将该账号移出共享屏蔽池并清空累计举报计数';
+  const detail = input.note?.trim() ? `${detailBase}（备注：${input.note.trim().slice(0, 120)}）` : detailBase;
+
+  const record: ReviewAuditRecord = {
+    id: createRecordId(now),
+    platform: input.platform,
+    entryType: 'manual',
+    category: input.category,
+    authorId: input.authorId,
+    reporterTag: 'admin_manual',
+    account: prior ? { ...prior.account } : {},
+    submission: prior ? { ...prior.submission } : {},
+    stage,
+    status: 'completed',
+    shared: input.action === 'approve',
+    reason: input.action === 'approve' ? 'manual' : 'manual_removed',
+    threshold: QUORUM_THRESHOLD,
+    llm: {
+      enabled: llmEnabled,
+      model: llmEnabled ? modelConfig.model?.trim() : undefined,
+    },
+    createdAt: now,
+    updatedAt: now,
+    completedAt: now,
+    timeline: [
+      {
+        at: now,
+        stage,
+        label,
+        detail,
+      },
+    ],
+  };
+  persistAndBroadcast(record);
+  return record;
+}
+
 /** 读取最近审核记录（优先使用内存中的实时进行态，合并 LMDB 历史流水）。 */
 export function listRecentReviewAudits(limit = 200): ReviewAuditRecord[] {
   const merged = new Map<string, ReviewAuditRecord>();
@@ -366,9 +425,9 @@ export function buildReviewBoardSnapshot(limit = 200): ReviewBoardSnapshot {
         follower: record.account.follower,
         isOfficialAi: record.account.isOfficialAi,
         category: sharedEntry?.category ?? record.category,
-        shared: Boolean(sharedEntry) || record.shared,
-        sharedSource: sharedEntry?.source ?? (record.shared ? record.reason : undefined),
-        reporters: Math.max(liveReporters, record.reporters ?? 0),
+        shared: Boolean(sharedEntry),
+        sharedSource: sharedEntry?.source,
+        reporters: sharedEntry ? Math.max(liveReporters, record.reporters ?? 0) : liveReporters,
         threshold: record.threshold ?? QUORUM_THRESHOLD,
         submissionCount: 1,
         inProgress: record.status === 'in_progress',

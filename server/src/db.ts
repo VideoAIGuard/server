@@ -239,6 +239,38 @@ export function listSharedCommentStates(
   return list;
 }
 
+/** 人工审核确认：立即将指定平台账号写入共享屏蔽名单，来源标记为 manual:<category>。 */
+export function manualApproveSharedComment(
+  platform: 'bilibili' | SocialCommentPlatform,
+  authorId: string,
+  category: CommentBlockCategory,
+): void {
+  const sharedKey = platform === 'bilibili'
+    ? AI_COMMENT_SHARED_PREFIX + authorId
+    : `social-comment-reviewed:${platform}:${authorId}`;
+  kvPut(sharedKey, `manual:${category}`);
+}
+
+/** 人工移出共享池：原子移除共享屏蔽名单记录并清空累计独立举报人计数，防止残留计数立即再次触发入池。 */
+export function manualRemoveSharedComment(
+  platform: 'bilibili' | SocialCommentPlatform,
+  authorId: string,
+): { removed: boolean } {
+  const store = getDb();
+  const sharedKey = platform === 'bilibili'
+    ? AI_COMMENT_SHARED_PREFIX + authorId
+    : `social-comment-reviewed:${platform}:${authorId}`;
+  const reportersKey = platform === 'bilibili'
+    ? AI_COMMENT_REPORTERS_PREFIX + authorId
+    : `social-comment-reporters:${platform}:${authorId}`;
+  return store.transactionSync(() => {
+    const existed = store.get(sharedKey) !== undefined;
+    if (existed) store.removeSync(sharedKey);
+    if (store.get(reportersKey) !== undefined) store.removeSync(reportersKey);
+    return { removed: existed };
+  });
+}
+
 /** 读取指定平台所有已记录的独立举报人计数（含尚未达到 2 人阈值的待复核账号）。 */
 export function listCommentReporterCounts(
   platform: 'bilibili' | SocialCommentPlatform,

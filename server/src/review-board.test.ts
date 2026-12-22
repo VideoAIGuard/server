@@ -4,7 +4,13 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { closeDb, initDb, publishSharedAiCommentUid, recordCommentReporter } from './db';
+import {
+  closeDb,
+  createSocialCommentLmdbStore,
+  initDb,
+  publishSharedAiCommentUid,
+  recordCommentReporter,
+} from './db';
 import { app } from './index';
 import {
   buildReviewBoardSnapshot,
@@ -84,6 +90,7 @@ describe('审核实时监控看板 (/reviews)', () => {
       stage: 'llm_reviewing',
       label: '大模型复核中',
     });
+    createSocialCommentLmdbStore('xiaohongshu').publishUid('654852070000000030031079', 'llm:scam', 'scam');
     updateReviewAudit(audit, {
       stage: 'approved_shared',
       label: '审核通过 · 已加入共享名单',
@@ -115,5 +122,49 @@ describe('审核实时监控看板 (/reviews)', () => {
     expect(histPending?.shared).toBe(false);
     expect(histPending?.reporters).toBe(1);
     expect(histPending?.latestStage).toBe('quorum_pending');
+  });
+
+  it('支持管理员人工确认立即入池，并支持将已入池账号人工移出且清空独立举报计数', async () => {
+    process.env.REVIEW_BOARD_TOKEN = 'test-secret-board-token-12345';
+
+    // 1. 先模拟一个待第 2 人的抖音账号，再人工确认入池（分类设为诈骗引流）
+    const approveRes = await request(app)
+      .post('/reviews/api/accounts/approve')
+      .set('Authorization', 'Bearer test-secret-board-token-12345')
+      .send({
+        platform: 'douyin',
+        authorId: 'MS4wLjABAAAA_manual_test_001',
+        category: 'scam',
+      });
+    expect(approveRes.status).toBe(200);
+    expect(approveRes.body.success).toBe(true);
+    expect(approveRes.body.data.shared).toBe(true);
+
+    const afterApprove = buildReviewBoardSnapshot(50);
+    const dyAcc = afterApprove.accounts.find((a) => a.key === 'douyin:MS4wLjABAAAA_manual_test_001');
+    expect(dyAcc?.shared).toBe(true);
+    expect(dyAcc?.category).toBe('scam');
+    expect(dyAcc?.sharedSource).toBe('manual:scam');
+    expect(afterApprove.records[0].entryType).toBe('manual');
+    expect(afterApprove.records[0].stage).toBe('approved_shared');
+
+    // 2. 人工移出该账号，确认立即从共享池消失且流水记录为 manual_removed
+    const removeRes = await request(app)
+      .post('/reviews/api/accounts/remove')
+      .set('Authorization', 'Bearer test-secret-board-token-12345')
+      .send({
+        platform: 'douyin',
+        authorId: 'MS4wLjABAAAA_manual_test_001',
+      });
+    expect(removeRes.status).toBe(200);
+    expect(removeRes.body.success).toBe(true);
+    expect(removeRes.body.data.removed).toBe(true);
+    expect(removeRes.body.data.shared).toBe(false);
+
+    const afterRemove = buildReviewBoardSnapshot(50);
+    const dyAccAfter = afterRemove.accounts.find((a) => a.key === 'douyin:MS4wLjABAAAA_manual_test_001');
+    expect(dyAccAfter?.shared).toBe(false);
+    expect(dyAccAfter?.reporters).toBe(0);
+    expect(afterRemove.records[0].stage).toBe('manual_removed');
   });
 });

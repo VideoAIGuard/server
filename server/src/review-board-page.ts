@@ -141,6 +141,70 @@ export function renderReviewBoardHtml(): string {
       color: #fff;
     }
     .btn-primary:hover { background: #e84b85; border-color: #e84b85; color: #fff; }
+    .btn-danger {
+      border-color: rgba(220, 38, 38, 0.35);
+      color: var(--red);
+      background: var(--surface);
+    }
+    .btn-danger:hover {
+      background: var(--red);
+      border-color: var(--red);
+      color: #fff;
+    }
+    .btn:disabled {
+      opacity: 0.55;
+      cursor: not-allowed;
+    }
+    .card-actions {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-top: 10px;
+      padding-top: 10px;
+      border-top: 1px solid var(--border);
+    }
+    .card-actions-left {
+      font-size: 12px;
+      color: var(--text-secondary);
+    }
+    .card-actions-right {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .manual-cat-select {
+      height: 30px;
+      padding: 0 8px;
+      border: 1px solid var(--border);
+      border-radius: 7px;
+      background: var(--surface);
+      color: var(--text);
+      font-size: 12px;
+      outline: none;
+    }
+    .manual-cat-select:focus { border-color: var(--pink); }
+    .toast {
+      position: fixed;
+      right: 20px;
+      bottom: 24px;
+      z-index: 120;
+      max-width: 360px;
+      padding: 10px 14px;
+      border-radius: 10px;
+      background: rgba(24, 25, 28, 0.94);
+      color: #fff;
+      font-size: 13px;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.22);
+      opacity: 0;
+      transform: translateY(8px);
+      pointer-events: none;
+      transition: opacity 0.2s ease, transform 0.2s ease;
+    }
+    .toast.show { opacity: 1; transform: translateY(0); }
+    .toast.err { background: rgba(185, 28, 28, 0.95); }
 
     .stats-grid {
       display: grid;
@@ -488,6 +552,7 @@ export function renderReviewBoardHtml(): string {
           <option value="comment">评论举报</option>
           <option value="profile">主页举报</option>
           <option value="official">官方 AI 巡检</option>
+          <option value="manual">人工审核操作</option>
         </select>
         <select id="filterCategory">
           <option value="all">全部分类</option>
@@ -511,6 +576,8 @@ export function renderReviewBoardHtml(): string {
       <div class="empty-state">正在加载审核数据…</div>
     </div>
   </div>
+
+  <div class="toast" id="toast" role="status"></div>
 
   <div class="auth-mask" id="authMask">
     <div class="auth-card">
@@ -538,7 +605,7 @@ export function renderReviewBoardHtml(): string {
 
       const PLATFORM_LABEL = { bilibili: 'B 站', douyin: '抖音', xiaohongshu: '小红书' };
       const PLATFORM_CLASS = { bilibili: 'badge-bili', douyin: 'badge-douyin', xiaohongshu: 'badge-xhs' };
-      const ENTRY_LABEL = { comment: '评论举报', profile: '主页举报', official: '官方 AI 巡检' };
+      const ENTRY_LABEL = { comment: '评论举报', profile: '主页举报', official: '官方 AI 巡检', manual: '人工审核' };
       const CATEGORY_LABEL = { ai: 'AI 账号/评论', ad: '广告账号', scam: '诈骗引流' };
       const CATEGORY_CLASS = { ai: 'badge-ai', ad: 'badge-ad', scam: 'badge-scam' };
       const WHITELIST_LABEL = { video_owner: '当前视频 UP 主', level_6: 'LV6 满级账号', high_followers: '粉丝数 > 100' };
@@ -549,6 +616,7 @@ export function renderReviewBoardHtml(): string {
         checking_quorum: { text: '统计独立人数中', cls: 'badge-running' },
         llm_reviewing: { text: '大模型复核中', cls: 'badge-running' },
         approved_shared: { text: '已通过 · 已入共享池', cls: 'badge-ok' },
+        manual_removed: { text: '已人工移出共享池', cls: 'badge-muted' },
         quorum_pending: { text: '等待第 2 名独立用户', cls: 'badge-pending' },
         whitelisted: { text: '白名单拦截放行', cls: 'badge-muted' },
         unverified: { text: '核验未通过', cls: 'badge-fail' },
@@ -588,6 +656,8 @@ export function renderReviewBoardHtml(): string {
       function sourceText(reason) {
         if (!reason) return '';
         const head = String(reason).split(':')[0];
+        if (head === 'manual') return '人工审核入池';
+        if (head === 'manual_removed') return '已人工移出共享池';
         if (head === 'llm') return '大模型复核通过';
         if (head === 'quorum') return '双人独立举报通过';
         if (head === 'bili_official') return 'B 站官方 AI 标识';
@@ -595,6 +665,63 @@ export function renderReviewBoardHtml(): string {
         if (head === 'quorum_pending') return '待第 2 位独立用户';
         if (head === 'whitelisted') return '命中白名单';
         return reason;
+      }
+
+      let toastTimer = null;
+      function showToast(text, isErr) {
+        const node = el('toast');
+        if (!node) return;
+        if (toastTimer) clearTimeout(toastTimer);
+        node.textContent = text;
+        node.className = 'toast show' + (isErr ? ' err' : '');
+        toastTimer = setTimeout(() => {
+          node.className = 'toast';
+          toastTimer = null;
+        }, 3200);
+      }
+
+      function getLiveAccountState(platform, authorId) {
+        const list = state.snapshot?.accounts || [];
+        const key = platform + ':' + authorId;
+        return list.find((a) => a.key === key) || null;
+      }
+
+      function renderManualActionBar(platform, authorId, defaultCategory, nickname) {
+        const live = getLiveAccountState(platform, authorId);
+        const isSharedNow = Boolean(live?.shared);
+        const currentCategory = live?.category || defaultCategory || 'ai';
+        const displayName = nickname || live?.nickname || authorId;
+        const catOptions = [
+          { value: 'ai', label: 'AI 账号/评论' },
+          { value: 'ad', label: '广告账号' },
+          { value: 'scam', label: '诈骗引流' },
+        ].map((opt) =>
+          '<option value="' + opt.value + '"' + (opt.value === currentCategory ? ' selected' : '') + '>' + opt.label + '</option>'
+        ).join('');
+
+        if (isSharedNow) {
+          return '<div class="card-actions">'
+            + '<div class="card-actions-left">共享池当前状态：<strong style="color:var(--green)">已入池</strong>（' + esc(CATEGORY_LABEL[currentCategory] || currentCategory) + (live?.sharedSource ? ' · ' + esc(sourceText(live.sharedSource)) : '') + '）</div>'
+            + '<div class="card-actions-right">'
+              + '<button class="btn btn-danger" type="button" data-manual-action="remove"'
+                + ' data-platform="' + esc(platform) + '"'
+                + ' data-author-id="' + esc(authorId) + '"'
+                + ' data-category="' + esc(currentCategory) + '"'
+                + ' data-name="' + esc(displayName) + '">移出共享池</button>'
+            + '</div>'
+          + '</div>';
+        }
+
+        return '<div class="card-actions">'
+          + '<div class="card-actions-left">共享池当前状态：<strong style="color:var(--text-secondary)">未入池</strong> · 可直接人工确认入池</div>'
+          + '<div class="card-actions-right">'
+            + '<select class="manual-cat-select" aria-label="选择入池分类">' + catOptions + '</select>'
+            + '<button class="btn btn-primary" type="button" data-manual-action="approve"'
+              + ' data-platform="' + esc(platform) + '"'
+              + ' data-author-id="' + esc(authorId) + '"'
+              + ' data-name="' + esc(displayName) + '">人工确认入池</button>'
+          + '</div>'
+        + '</div>';
       }
 
       function setConnection(status, text) {
@@ -616,6 +743,16 @@ export function renderReviewBoardHtml(): string {
 
       function buildSteps(record) {
         const st = record.stage;
+        if (record.entryType === 'manual') {
+          const approved = st === 'approved_shared';
+          return [
+            { name: '1. 人工操作', cls: 'done', desc: approved ? '管理员确认入池' : '管理员移出共享池' },
+            { name: '2. 源站核验', cls: 'skip', desc: '人工审核直通' },
+            { name: '3. 白名单 / 人数', cls: 'skip', desc: approved ? '人工覆盖生效' : '已清空累计人数' },
+            { name: '4. 大模型复核', cls: 'skip', desc: '人工裁定免模型' },
+            { name: '5. 最终结论', cls: approved ? 'done' : 'warn', desc: approved ? '已立即加入共享池' : '已从共享池移除' },
+          ];
+        }
         const done = record.status === 'completed';
         const isBili = record.platform === 'bilibili';
         const isOfficial = record.entryType === 'official';
@@ -674,6 +811,8 @@ export function renderReviewBoardHtml(): string {
         let step5 = { name: '5. 最终结论', cls: '', desc: '等待中…' };
         if (st === 'approved_shared') {
           step5 = { name: '5. 最终结论', cls: 'done', desc: '已入共享池（' + sourceText(record.reason) + '）' };
+        } else if (st === 'manual_removed') {
+          step5 = { name: '5. 最终结论', cls: 'warn', desc: '已人工移出共享池' };
         } else if (st === 'quorum_pending') {
           step5 = { name: '5. 最终结论', cls: 'warn', desc: '已记录，待第 2 人确认' };
         } else if (st === 'whitelisted') {
@@ -818,6 +957,7 @@ export function renderReviewBoardHtml(): string {
             + '<summary>查看审核时间线（' + (record.timeline ? record.timeline.length : 0) + ' 个节点）</summary>'
             + '<ul class="timeline-list">' + timelineHtml + '</ul>'
           + '</details>'
+          + renderManualActionBar(record.platform, record.authorId, record.category, acc.nickname)
         + '</div>';
       }
 
@@ -863,6 +1003,7 @@ export function renderReviewBoardHtml(): string {
                   : '<div class="kv-line">' + (acc.historicalOnly ? '该账号在启用实时看板前已记录于数据库，后续新提交将自动补全完整上下文。' : '暂无评论或作品正文') + '</div>'))
             + '</div>'
           + '</div>'
+          + renderManualActionBar(acc.platform, acc.authorId, acc.category, acc.nickname)
         + '</div>';
       }
 
@@ -995,6 +1136,62 @@ export function renderReviewBoardHtml(): string {
         localStorage.setItem(TOKEN_STORAGE_KEY, val);
         state.token = val;
         void connect();
+      });
+
+      async function handleManualAction(btn) {
+        const action = btn.dataset.manualAction;
+        const platform = btn.dataset.platform;
+        const authorId = btn.dataset.authorId;
+        const displayName = btn.dataset.name || authorId;
+        if (!action || !platform || !authorId) return;
+
+        let category = btn.dataset.category || 'ai';
+        const actionsRight = btn.closest('.card-actions-right');
+        const select = actionsRight ? actionsRight.querySelector('.manual-cat-select') : null;
+        if (select) category = select.value;
+
+        if (action === 'remove') {
+          const ok = window.confirm('确认将 ' + (PLATFORM_LABEL[platform] || platform) + ' 账号「' + displayName + '」（' + authorId + '）移出共享屏蔽池？移出后同时清空累计举报人数。');
+          if (!ok) return;
+        }
+
+        const origText = btn.textContent;
+        btn.disabled = true;
+        btn.textContent = '处理中…';
+        try {
+          const endpoint = action === 'approve' ? '/reviews/api/accounts/approve' : '/reviews/api/accounts/remove';
+          const res = await fetch(endpoint, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: 'Bearer ' + state.token,
+            },
+            body: JSON.stringify({ platform, authorId, category }),
+          });
+          const payload = await res.json().catch(() => ({}));
+          if (!res.ok || !payload.success) {
+            throw new Error(payload.error || ('操作失败 HTTP ' + res.status));
+          }
+          if (payload.data?.snapshot) {
+            state.snapshot = payload.data.snapshot;
+            render();
+          }
+          if (action === 'approve') {
+            showToast('已人工确认入池：' + (PLATFORM_LABEL[platform] || platform) + ' ' + displayName + '（' + (CATEGORY_LABEL[category] || category) + '）');
+          } else {
+            showToast('已移出共享池：' + (PLATFORM_LABEL[platform] || platform) + ' ' + displayName);
+          }
+        } catch (err) {
+          btn.disabled = false;
+          btn.textContent = origText;
+          showToast(err.message || '人工操作失败', true);
+        }
+      }
+
+      el('mainList').addEventListener('click', (evt) => {
+        const btn = evt.target && evt.target.closest ? evt.target.closest('button[data-manual-action]') : null;
+        if (!btn) return;
+        void handleManualAction(btn);
       });
 
       // 当存在正在审核中的任务时，每秒刷新一次耗时显示
