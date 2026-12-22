@@ -709,7 +709,7 @@ export function renderAdminBoardHtml(): string {
         <div class="layer-pill-card" style="border-color:rgba(0,174,236,0.35);">
           <span class="badge badge-env">Layer 2 · 中间优先级</span>
           <div style="font-weight:700;margin-top:6px;">服务器 .env 环境变量</div>
-          <div class="kv-line">位于 <code>/etc/videoadguard-cache.env</code>，清除覆写后自动回退到此层。</div>
+          <div class="kv-line">位于 <code>server/.env</code>，清除覆写后自动回退到此层。</div>
         </div>
         <div class="layer-pill-card">
           <span class="badge badge-muted">Layer 1 · 基础兜底</span>

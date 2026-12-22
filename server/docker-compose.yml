@@ -1,8 +1,8 @@
 services:
-  videoadguard-cache:
+  videoaiguard-server:
     build: .
-    image: videoadguard-cache:latest
-    container_name: videoadguard-cache
+    image: videoaiguard-server:latest
+    container_name: videoaiguard-server
     restart: unless-stopped
     env_file:
       - .env

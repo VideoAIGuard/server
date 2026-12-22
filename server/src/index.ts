@@ -320,7 +320,7 @@ app.use((error: { status?: number }, _req: express.Request, res: express.Respons
 if (require.main === module) {
   initDb();
   app.listen({ port: PORT, host: BIND_ADDRESS }, () => {
-    console.log(`【VideoAdGuard】自建缓存服务已启动: http://${BIND_ADDRESS || '0.0.0.0'}:${PORT}`);
+    console.log(`【VideoAIGuard】自建缓存服务已启动: http://${BIND_ADDRESS || '0.0.0.0'}:${PORT}`);
   });
 }
 

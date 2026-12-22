@@ -2,7 +2,7 @@
  * 多层环境变量配置系统（3-Layer Config）：
  * 优先级由低到高：
  *   Layer 1 · default  —— 代码内置安全默认值
- *   Layer 2 · env      —— 进程环境变量 / .env 文件（/etc/videoadguard-cache.env）
+ *   Layer 2 · env      —— 进程环境变量 / .env 文件（server/.env）
  *   Layer 3 · override —— LMDB 运行时热覆写层（在 Admin 后台图形化修改，无需重启即时生效）
  *
  * 敏感配置（API Key、Cookie、Admin 密码）在返回前端展示视图时一律脱敏，绝不明文回传。
