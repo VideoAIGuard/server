@@ -175,7 +175,7 @@ export const LAYERED_CONFIG_SPECS: readonly LayeredConfigFieldSpec[] = [
     key: 'ADMIN_PASSWORD',
     label: '管理员登录密码',
     group: 'infra',
-    description: '仅允许通过服务器 .env 文件修改（兼容 REVIEW_BOARD_TOKEN），防止网页误锁。',
+    description: '仅允许通过服务器 .env 文件修改，防止网页误锁。',
     type: 'secret',
     editable: false,
     defaultValue: '',
@@ -195,12 +195,6 @@ export function maskSecretValue(value: string): string {
 }
 
 function readEnvRaw(key: string): string | undefined {
-  if (key === 'ADMIN_PASSWORD') {
-    const primary = process.env.ADMIN_PASSWORD?.trim();
-    if (primary) return primary;
-    const legacy = process.env.REVIEW_BOARD_TOKEN?.trim();
-    return legacy || undefined;
-  }
   const value = process.env[key];
   return value === undefined ? undefined : value;
 }
@@ -260,7 +254,7 @@ export function isPublicBoardEnabled(): boolean {
   return raw !== 'false' && raw !== '0' && raw !== 'off';
 }
 
-/** 读取 Admin 登录密码（仅从 Layer 2 .env 读取，兼容 ADMIN_PASSWORD 与旧 REVIEW_BOARD_TOKEN）。 */
+/** 读取 Admin 登录密码（仅从 Layer 2 .env 的 ADMIN_PASSWORD 读取）。 */
 export function getConfiguredAdminPassword(): string {
   return readEnvRaw('ADMIN_PASSWORD')?.trim() || '';
 }

@@ -1,6 +1,6 @@
 /**
  * 现代 Admin 会话鉴权模块：
- * - 密码仅从服务端 .env 读取（ADMIN_PASSWORD，兼容旧 REVIEW_BOARD_TOKEN），使用恒定时间比对；
+ * - 密码仅从服务端 .env 读取（ADMIN_PASSWORD），使用恒定时间比对；
  * - 登录成功后签发服务端可吊销的 HMAC-SHA256 签名会话，写入 HttpOnly + SameSite=Strict Cookie；
  * - 内置按 IP 维度的登录防爆破限流（15 分钟最多 10 次失败），并兼容 Authorization: Bearer 供脚本调用。
  */

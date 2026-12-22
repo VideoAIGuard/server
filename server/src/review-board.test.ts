@@ -25,7 +25,6 @@ import { resolveLayeredConfig } from './runtime-config';
 describe('公开看板 (/reviews) 与 Admin 运维后台 (/reviews/admin)', () => {
   const tempDir = mkdtempSync(join(tmpdir(), 'vag-review-board-'));
   const prevAdminPassword = process.env.ADMIN_PASSWORD;
-  const prevLegacyToken = process.env.REVIEW_BOARD_TOKEN;
   const prevQuorum = process.env.REVIEW_QUORUM_THRESHOLD;
 
   beforeAll(() => {
@@ -41,8 +40,6 @@ describe('公开看板 (/reviews) 与 Admin 运维后台 (/reviews/admin)', () =
     clearAdminAuthStateForTest();
     if (prevAdminPassword === undefined) delete process.env.ADMIN_PASSWORD;
     else process.env.ADMIN_PASSWORD = prevAdminPassword;
-    if (prevLegacyToken === undefined) delete process.env.REVIEW_BOARD_TOKEN;
-    else process.env.REVIEW_BOARD_TOKEN = prevLegacyToken;
     if (prevQuorum === undefined) delete process.env.REVIEW_QUORUM_THRESHOLD;
     else process.env.REVIEW_QUORUM_THRESHOLD = prevQuorum;
     await closeDb();
@@ -69,7 +66,6 @@ describe('公开看板 (/reviews) 与 Admin 运维后台 (/reviews/admin)', () =
 
   it('Admin 后台采用现代 HttpOnly Cookie 会话登录，未登录拒绝访问，登出后立即吊销会话', async () => {
     delete process.env.ADMIN_PASSWORD;
-    delete process.env.REVIEW_BOARD_TOKEN;
 
     const adminPageRes = await request(app).get('/reviews/admin');
     expect(adminPageRes.status).toBe(200);

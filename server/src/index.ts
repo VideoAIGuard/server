@@ -69,7 +69,7 @@ app.get(['/', '/health'], (_req, res) => {
   res.json({ success: true, data: { service: 'videoaiguard-server', version: DATA_VERSION } });
 });
 
-// 后台 AI 审核实时监控面板（独立使用 REVIEW_BOARD_TOKEN 鉴权）
+// 公开只读看板（/reviews）与 Admin 运维控制台（/reviews/admin，使用 ADMIN_PASSWORD 登录）
 app.use('/reviews', createReviewBoardRouter());
 
 // GET /api/cache/:bvid
