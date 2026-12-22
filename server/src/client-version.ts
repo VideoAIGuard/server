@@ -3,11 +3,11 @@
  *
  * 约定：
  * - 读取接口（所有 GET 以及 POST /api/batch）对所有客户端版本放行；
- * - 写入接口（其余 POST /api/*）要求客户端版本 >= MIN_WRITE_CLIENT_VERSION（默认 2.0.0）；
+ * - 写入接口（其余 POST /api/*）要求客户端版本 >= MIN_WRITE_CLIENT_VERSION（默认 2.0.3）；
  * - 低于最小版本或未携带版本号的写入请求静默返回 200 OK，不报错也不执行后续入库/复核流程。
  */
 
-export const DEFAULT_MIN_WRITE_CLIENT_VERSION = '2.0.0';
+export const DEFAULT_MIN_WRITE_CLIENT_VERSION = '2.0.3';
 export const CLIENT_VERSION_HEADER = 'x-vag-client-version';
 
 export type SemverTuple = readonly [number, number, number];

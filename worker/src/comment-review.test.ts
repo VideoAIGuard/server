@@ -92,7 +92,7 @@ describe('Cloudflare Worker 功能同步与三分类评论复核', () => {
     expect(oldRes.status).toBe(200);
     expect(await oldRes.json()).toEqual({
       success: true,
-      data: { ignored: true, reason: 'client_version_too_old', minVersion: '2.0.0' },
+      data: { ignored: true, reason: 'client_version_too_old', minVersion: '2.0.3' },
     });
 
     const missingRes = await worker.fetch(new Request('https://cf.example.com/api/ai-comment-blocklist', {

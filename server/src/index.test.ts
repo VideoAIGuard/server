@@ -88,7 +88,7 @@ describe('自建缓存服务 API', () => {
     expect(oldWrite.status).toBe(200);
     expect(oldWrite.body).toEqual({
       success: true,
-      data: { ignored: true, reason: 'client_version_too_old', minVersion: '2.0.0' },
+      data: { ignored: true, reason: 'client_version_too_old', minVersion: '2.0.3' },
     });
 
     // 低版本写入未落盘，且不带版本号的 GET 与 /api/batch 读取仍正常放行
