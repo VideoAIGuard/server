@@ -4,7 +4,7 @@ import {
   SYSTEM_PROMPT,
   buildReviewPayload,
   buildSocialReviewPayload,
-  getSocialSystemPromptForCategory,
+  getSocialSystemPrompt,
   getSystemPromptForCategory,
   isLlmReviewConfigured,
   parseReviewVerdict,
@@ -75,7 +75,7 @@ export async function reviewComment(
 
 export async function reviewSocialComment(report: SocialCommentReport): Promise<boolean> {
   return invokeAnthropicReview(
-    getSocialSystemPromptForCategory(report.category),
+    getSocialSystemPrompt(report.platform, report.category),
     buildSocialReviewPayload(report),
   );
 }
