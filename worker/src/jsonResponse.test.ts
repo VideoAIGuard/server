@@ -28,7 +28,7 @@ describe('JSON Response Building', () => {
       expect(response.headers.get('Access-Control-Allow-Origin')).toBe('*');
       expect(response.headers.get('Access-Control-Allow-Methods')).toBe('GET, POST, OPTIONS');
       expect(response.headers.get('Access-Control-Allow-Headers')).toBe(
-        'Content-Type, X-Client-Version, X-VAG-Client, X-VAG-Install, X-VAG-Time, X-VAG-Nonce, X-VAG-Signature'
+        'Content-Type, X-Client-Version, X-VAG-Client, X-VAG-Client-Version, X-VAG-Install, X-VAG-Time, X-VAG-Nonce, X-VAG-Signature'
       );
       expect(response.headers.get('Cache-Control')).toBe('no-store');
     });

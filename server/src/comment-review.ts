@@ -22,17 +22,13 @@ import {
   evaluateOfficialAiAccountReport,
   evaluateProfileReview,
   evaluateSocialCommentReview,
-  extractVerifiedComment,
   fetchBilibiliSpaceAccountInfo,
-  fetchVerifiedBilibiliComment,
   isLlmReviewConfigured,
-  parseBilibiliLevel,
   parseCommentReport,
   parseOfficialAiAccountReport,
   parseProfileReport,
   parseSocialCommentReport,
   sha256Hex,
-  type BilibiliReply,
   type CommentReviewStore,
   type DualChannelReviewResult,
   type OfficialAiReviewResult,
@@ -48,7 +44,6 @@ import {
   getEffectiveRateLimitMax,
 } from './runtime-config';
 
-export { extractVerifiedComment, parseBilibiliLevel, type BilibiliReply };
 
 const reviewInFlight = new Map<string, Promise<DualChannelReviewResult>>();
 const officialInFlight = new Map<string, Promise<OfficialAiReviewResult>>();

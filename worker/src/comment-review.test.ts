@@ -72,7 +72,7 @@ describe('Cloudflare Worker 功能同步与三分类评论复核', () => {
     // 已在共享名单中的作者直接返回 shared: true
     const alreadyRes = await worker.fetch(new Request('https://cf.example.com/api/ai-comment-blocklist', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', 'X-VAG-Client-Version': '2.0.3' },
       body: JSON.stringify({ aid: '100', replyId: '200', uid, text: '测试评论', category: 'ad' }),
     }), env);
     expect(alreadyRes.status).toBe(200);
@@ -82,18 +82,29 @@ describe('Cloudflare Worker 功能同步与三分类评论复核', () => {
     });
   });
 
-  it('POST /api/ai-comment-blocklist 拒绝残缺字段和非法分类', async () => {
+  it('POST /api/ai-comment-blocklist 拒绝残缺字段和非法分类，并静默忽略低版本写入', async () => {
     const env: Env = { VIDEO_AD_GUARD_KV: createMemoryKv() };
+    const oldRes = await worker.fetch(new Request('https://cf.example.com/api/ai-comment-blocklist', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-VAG-Client-Version': '1.9.8' },
+      body: JSON.stringify({ aid: '100', replyId: '200', uid: '300', text: '测试', category: 'ai' }),
+    }), env);
+    expect(oldRes.status).toBe(200);
+    expect(await oldRes.json()).toEqual({
+      success: true,
+      data: { ignored: true, reason: 'client_version_too_old', minVersion: '2.0.0' },
+    });
+
     const missingRes = await worker.fetch(new Request('https://cf.example.com/api/ai-comment-blocklist', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', 'X-VAG-Client-Version': '2.0.3' },
       body: JSON.stringify({ uid: '123' }),
     }), env);
     expect(missingRes.status).toBe(400);
 
     const badCategoryRes = await worker.fetch(new Request('https://cf.example.com/api/ai-comment-blocklist', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', 'X-VAG-Client-Version': '2.0.3' },
       body: JSON.stringify({ aid: '100', replyId: '200', uid: '300', text: '测试', category: 'unknown' }),
     }), env);
     expect(badCategoryRes.status).toBe(400);
@@ -107,14 +118,14 @@ describe('Cloudflare Worker 功能同步与三分类评论复核', () => {
 
     const badUidRes = await worker.fetch(new Request('https://cf.example.com/api/ai-comment-blocklist/official', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', 'X-VAG-Client-Version': '2.0.3' },
       body: JSON.stringify({ uid: 'not-a-uid' }),
     }), env);
     expect(badUidRes.status).toBe(400);
 
     const alreadyRes = await worker.fetch(new Request('https://cf.example.com/api/ai-comment-blocklist/official', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', 'X-VAG-Client-Version': '2.0.3' },
       body: JSON.stringify({ uid: '3747581299526926' }),
     }), env);
     expect(alreadyRes.status).toBe(200);
@@ -133,6 +144,7 @@ describe('Cloudflare Worker 功能同步与三分类评论复核', () => {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
+        'X-VAG-Client-Version': '2.0.3',
         'X-VAG-Install': '11111111-1111-4111-8111-111111111111',
       },
       body: JSON.stringify({
@@ -152,6 +164,7 @@ describe('Cloudflare Worker 功能同步与三分类评论复核', () => {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
+        'X-VAG-Client-Version': '2.0.3',
         'X-VAG-Install': '22222222-2222-4222-8222-222222222222',
       },
       body: JSON.stringify({
@@ -195,6 +208,7 @@ describe('Cloudflare Worker 功能同步与三分类评论复核', () => {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
+        'X-VAG-Client-Version': '2.0.3',
         'X-VAG-Install': 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
       },
       body: JSON.stringify({
@@ -216,6 +230,7 @@ describe('Cloudflare Worker 功能同步与三分类评论复核', () => {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
+        'X-VAG-Client-Version': '2.0.3',
         'X-VAG-Install': 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
       },
       body: JSON.stringify({

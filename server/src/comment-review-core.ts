@@ -80,34 +80,6 @@ export interface CommentReport {
   hasPictures?: boolean;
 }
 
-export interface BilibiliJumpUrlItem {
-  title?: string;
-  pc_url?: string;
-  app_url_schema?: string;
-}
-
-export interface BilibiliReply {
-  rpid_str?: string;
-  rpid?: number;
-  oid_str?: string;
-  oid?: number;
-  mid_str?: string;
-  mid?: number;
-  member?: {
-    mid?: string;
-    uname?: string;
-    sign?: string;
-    is_senior_member?: number;
-    level_info?: { current_level?: number };
-  };
-  content?: {
-    message?: string;
-    jump_url?: Record<string, BilibiliJumpUrlItem> | null;
-    pictures?: unknown[] | null;
-  };
-  replies?: BilibiliReply[];
-}
-
 export interface CommentJumpLink {
   title: string;
   url: string;
@@ -749,76 +721,6 @@ export function checkCommentWhitelist(
   return null;
 }
 
-function extractJumpUrls(raw: Record<string, BilibiliJumpUrlItem> | null | undefined): CommentJumpLink[] {
-  if (!raw || typeof raw !== 'object') return [];
-  const links: CommentJumpLink[] = [];
-  for (const [key, item] of Object.entries(raw)) {
-    if (links.length >= MAX_JUMP_URLS) break;
-    if (!item || typeof item !== 'object') continue;
-    const title = typeof item.title === 'string' ? item.title.trim().slice(0, 80) : '';
-    const url = (typeof item.pc_url === 'string' && item.pc_url.trim())
-      || (typeof item.app_url_schema === 'string' && item.app_url_schema.trim())
-      || key.trim();
-    if (title || url) links.push({ title, url: url.slice(0, 200) });
-  }
-  return links;
-}
-
-/** 核对 B 站评论归属与原文，同时提取账号画像、个人签名、跳转链接与白名单校验字段。 */
-export function extractVerifiedComment(
-  reply: BilibiliReply | undefined,
-  report: Pick<CommentReport, 'aid' | 'replyId' | 'uid' | 'text'>,
-  meta?: { upperMid?: string; follower?: number | null },
-): VerifiedComment | null {
-  const aid = reply?.oid_str ?? (Number.isSafeInteger(reply?.oid) ? String(reply?.oid) : undefined);
-  const uid = reply?.mid_str ?? reply?.member?.mid ?? (Number.isSafeInteger(reply?.mid) ? String(reply?.mid) : undefined);
-  const text = reply?.content?.message;
-  if (aid !== report.aid || String(uid) !== report.uid || typeof text !== 'string' || normalizeCommentText(text) !== report.text) {
-    return null;
-  }
-  const nickname = typeof reply?.member?.uname === 'string' ? reply.member.uname.trim() : '';
-  const sign = typeof reply?.member?.sign === 'string' ? reply.member.sign.trim().slice(0, MAX_SIGN) : '';
-  const level = parseBilibiliLevel(reply?.member?.level_info?.current_level);
-  const isSeniorMember = reply?.member?.is_senior_member === 1;
-  const follower = parseFollowerCount(meta?.follower);
-  const isVideoOwner = Boolean(meta?.upperMid && String(uid) === meta.upperMid);
-  const jumpUrls = extractJumpUrls(reply?.content?.jump_url);
-  const hasPictures = Array.isArray(reply?.content?.pictures) && reply.content.pictures.length > 0;
-  return {
-    text: report.text,
-    nickname,
-    sign,
-    level,
-    isSeniorMember,
-    follower,
-    isVideoOwner,
-    jumpUrls,
-    hasPictures,
-  };
-}
-
-function getReplyId(reply: BilibiliReply): string | undefined {
-  return reply.rpid_str ?? (Number.isSafeInteger(reply.rpid) ? String(reply.rpid) : undefined);
-}
-
-function normalizeNumericId(value: unknown): string | undefined {
-  if (typeof value === 'number' && Number.isSafeInteger(value) && value > 0) return String(value);
-  return validId(value) ? value : undefined;
-}
-
-async function fetchBilibiliReplies(path: string, params: URLSearchParams, signal: AbortSignal, cookie?: string) {
-  const headers = new Headers({ Referer: 'https://www.bilibili.com/', 'User-Agent': 'Mozilla/5.0' });
-  if (cookie) headers.set('Cookie', cookie);
-  const response = await fetch(`https://api.bilibili.com/x/v2/reply/${path}?${params}`, {
-    headers, signal, redirect: 'error',
-  });
-  if (!response.ok) throw new Error(`B 站评论接口 HTTP ${response.status}`);
-  const result = await response.json().catch(() => { throw new Error('B 站评论响应格式无效'); }) as {
-    code?: number; data?: { root?: BilibiliReply; replies?: BilibiliReply[]; upper?: { mid?: number | string } };
-  };
-  return result.code === 0 ? result.data : undefined;
-}
-
 /** 向 B 站公开关系接口查询账号真实粉丝数，用于白名单硬保护与风控画像。 */
 export async function fetchBilibiliFollowerCount(
   uid: string,
@@ -989,36 +891,6 @@ export async function fetchBilibiliSpaceAccountInfo(
   } catch {
     return null;
   }
-}
-
-/** 向 B 站并行核验评论原文、视频 UP 主归属及评论者真实粉丝数。 */
-export async function fetchVerifiedBilibiliComment(
-  report: CommentReport,
-  cookie?: string,
-): Promise<VerifiedComment | null> {
-  const rootId = report.rootId ?? report.replyId;
-  const signal = AbortSignal.timeout(7_000);
-  const params = new URLSearchParams({ type: '1', oid: report.aid, root: rootId });
-  const [detail, follower] = await Promise.all([
-    fetchBilibiliReplies('detail', params, signal, cookie),
-    fetchBilibiliFollowerCount(report.uid, signal, cookie),
-  ]);
-  const upperMid = normalizeNumericId(detail?.upper?.mid);
-  const root = detail?.root;
-  const candidates = [...(root?.replies ?? []), ...(detail?.replies ?? [])];
-  let reply = root && getReplyId(root) === report.replyId ? root
-    : candidates.find(item => getReplyId(item) === report.replyId);
-  if (!reply && rootId !== report.replyId) {
-    // 从详情预览未找到时，最多查询前三页，控制单次举报的请求成本。
-    params.set('ps', '20');
-    for (let page = 1; page <= 3 && !reply; page += 1) {
-      params.set('pn', String(page));
-      const replies = (await fetchBilibiliReplies('reply', params, signal, cookie))?.replies;
-      if (!replies?.length) break;
-      reply = replies.find(item => getReplyId(item) === report.replyId);
-    }
-  }
-  return extractVerifiedComment(reply, report, { upperMid, follower });
 }
 
 /** 跨运行时（Node 22+ 与 Cloudflare Workers）计算 SHA-256 十六进制指纹。 */

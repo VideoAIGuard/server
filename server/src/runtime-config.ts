@@ -14,6 +14,7 @@ import {
   setRuntimeConfigOverride,
 } from './db';
 import type { CommentReviewModelConfig } from './comment-review-core';
+import { DEFAULT_MIN_WRITE_CLIENT_VERSION, parseSemver } from './client-version';
 
 export type ConfigSourceLayer = 'default' | 'env' | 'override';
 
@@ -135,6 +136,15 @@ export const LAYERED_CONFIG_SPECS: readonly LayeredConfigFieldSpec[] = [
     max: 10,
   },
   {
+    key: 'MIN_WRITE_CLIENT_VERSION',
+    label: '最小写入客户端版本',
+    group: 'review',
+    description: '低于该版本的写入请求静默忽略（返回 200 不入库），读取接口不限制。',
+    type: 'string',
+    editable: true,
+    defaultValue: DEFAULT_MIN_WRITE_CLIENT_VERSION,
+  },
+  {
     key: 'PUBLIC_BOARD_ENABLED',
     label: '公开展示看板开关（/reviews）',
     group: 'board',
@@ -247,6 +257,11 @@ export function getEffectiveRateLimitMax(): number {
 
 export function getEffectiveMaxConcurrent(): number {
   return resolveIntConfig('REVIEW_MAX_CONCURRENT', 2, 1, 10);
+}
+
+export function getEffectiveMinWriteClientVersion(): string {
+  const raw = resolveLayeredConfig('MIN_WRITE_CLIENT_VERSION').value.trim();
+  return parseSemver(raw) ? raw : DEFAULT_MIN_WRITE_CLIENT_VERSION;
 }
 
 export function isPublicBoardEnabled(): boolean {

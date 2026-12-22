@@ -10,7 +10,6 @@ import {
   evaluateProfileReview,
   evaluateSocialCommentReview,
   fetchBilibiliSpaceAccountInfo,
-  fetchVerifiedBilibiliComment,
   isLlmReviewConfigured,
   parseCommentReport,
   parseOfficialAiAccountReport,
@@ -27,6 +26,13 @@ import {
   type SharedCommentEntry,
   type SocialCommentPlatform,
 } from '../../server/src/comment-review-core';
+import {
+  buildIgnoredOldClientResponse,
+  DEFAULT_MIN_WRITE_CLIENT_VERSION,
+  extractWriteClientVersion,
+  isWriteApiRequest,
+  isWriteClientVersionAllowed,
+} from '../../server/src/client-version';
 
 export interface Env {
   VIDEO_AD_GUARD_KV: KVNamespace;
@@ -35,6 +41,7 @@ export interface Env {
   MINIMAX_MODEL?: string;
   COMMENT_REVIEW_EFFORT?: string;
   BILIBILI_REVIEW_COOKIE?: string;
+  MIN_WRITE_CLIENT_VERSION?: string;
 }
 
 const AI_SCRIPT_KV_PREFIX = 'ai:';
@@ -46,7 +53,7 @@ const UUID_PATTERN = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const CORS_HEADERS = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-  'Access-Control-Allow-Headers': 'Content-Type, X-Client-Version, X-VAG-Client, X-VAG-Install, X-VAG-Time, X-VAG-Nonce, X-VAG-Signature',
+  'Access-Control-Allow-Headers': 'Content-Type, X-Client-Version, X-VAG-Client, X-VAG-Client-Version, X-VAG-Install, X-VAG-Time, X-VAG-Nonce, X-VAG-Signature',
 };
 
 export function jsonResponse(data: unknown, status = 200, extraHeaders?: Record<string, string>): Response {
@@ -238,6 +245,23 @@ export default {
     }
     if (request.method === 'GET' && url.pathname === '/api/session') {
       return jsonResponse({ success: true });
+    }
+
+    // 写入请求最小客户端版本门禁：低于最小版本或缺失版本号时静默返回 200，不入库也不报错；读取接口不限制
+    if (isWriteApiRequest(request.method, url.pathname)) {
+      const minVersion = env.MIN_WRITE_CLIENT_VERSION?.trim() || DEFAULT_MIN_WRITE_CLIENT_VERSION;
+      let clientVersion = extractWriteClientVersion((name) => request.headers.get(name));
+      if (!clientVersion) {
+        try {
+          const parsed = await request.clone().json() as Record<string, unknown>;
+          clientVersion = extractWriteClientVersion(() => null, parsed);
+        } catch {
+          // 非法或空请求体视为无版本号
+        }
+      }
+      if (!isWriteClientVersionAllowed(clientVersion, minVersion)) {
+        return jsonResponse(buildIgnoredOldClientResponse(minVersion));
+      }
     }
 
     // GET /api/ai-comment-blocklist

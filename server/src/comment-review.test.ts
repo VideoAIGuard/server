@@ -25,8 +25,6 @@ import {
   evaluateOfficialAiAccountReport,
   evaluateProfileReview,
   evaluateSocialCommentReview,
-  extractVerifiedComment,
-  fetchBilibiliFollowerCount,
   getProfileSystemPrompt,
   getSocialSystemPrompt,
   getSystemPromptForCategory,
@@ -38,7 +36,6 @@ import {
   parseProfileReport,
   parseSocialCommentReport,
   parseStoredCommentCategory,
-  type BilibiliReply,
   type CommentBlockCategory,
   type CommentReport,
   type CommentReviewStore,
@@ -94,39 +91,33 @@ const sampleReport: CommentReport = {
 };
 
 describe('评论核验、白名单与三分类双通道复核', () => {
-  it('提取 B 站评论全字段（昵称、等级、签名、外链、配图、粉丝数与 UP 主标记）', () => {
-    const reply: BilibiliReply = {
-      oid_str: '117681416116825',
-      rpid_str: '321368054529',
-      mid_str: '123456',
-      member: {
-        mid: '123456',
-        uname: ' 某条大肥鱼 ',
-        sign: ' 主页看福利短链 ',
-        is_senior_member: 0,
-        level_info: { current_level: 2 },
-      },
-      content: {
-        message: '这段视频逻辑非常清晰，从三个维度总结一下。',
-        jump_url: {
-          'https://example.com/promo': { title: '点我看详情', pc_url: 'https://example.com/promo' },
-        },
-        pictures: [{ img_src: 'https://i0.hdslb.com/demo.jpg' }],
-      },
-    };
-    const verified = extractVerifiedComment(reply, sampleReport, { upperMid: '999999', follower: 12 });
-    expect(verified).toEqual({
+  it('解析客户端上报的 B 站评论全字段并组装大模型输入', () => {
+    const parsed = parseCommentReport({
+      aid: '117681416116825',
+      replyId: '321368054529',
+      uid: '123456',
       text: '这段视频逻辑非常清晰，从三个维度总结一下。',
-      nickname: '某条大肥鱼',
-      sign: '主页看福利短链',
+      category: 'scam',
+      nickname: ' 某条大肥鱼 ',
+      sign: ' 主页看福利短链 ',
       level: 2,
-      isSeniorMember: false,
       follower: 12,
       isVideoOwner: false,
       jumpUrls: [{ title: '点我看详情', url: 'https://example.com/promo' }],
       hasPictures: true,
     });
-    expect(JSON.parse(buildReviewPayload(verified!, 'scam'))).toEqual({
+    expect(parsed).not.toBeNull();
+    expect(JSON.parse(buildReviewPayload({
+      text: parsed!.text,
+      nickname: parsed!.nickname ?? '',
+      sign: parsed!.sign ?? '',
+      level: parsed!.level ?? null,
+      isSeniorMember: false,
+      follower: parsed!.follower ?? null,
+      isVideoOwner: parsed!.isVideoOwner === true,
+      jumpUrls: parsed!.jumpUrls ?? [],
+      hasPictures: parsed!.hasPictures === true,
+    }, 'scam'))).toEqual({
       category: 'scam',
       nickname: '某条大肥鱼',
       level: 2,
@@ -196,18 +187,6 @@ describe('评论核验、白名单与三分类双通道复核', () => {
     });
     expect(owner).toEqual({ status: 'whitelisted', whitelistReason: 'video_owner', category: 'ad' });
     expect(store.shared.size).toBe(0);
-  });
-
-  it('作者或原文不一致时拒绝通过核验', () => {
-    const reply: BilibiliReply = {
-      oid_str: '100',
-      rpid_str: '200',
-      mid_str: '300',
-      member: { mid: '300', uname: '路人', level_info: { current_level: 5 } },
-      content: { message: '真实原文' },
-    };
-    expect(extractVerifiedComment(reply, { aid: '100', replyId: '200', uid: '300', text: '被篡改原文' })).toBeNull();
-    expect(extractVerifiedComment(reply, { aid: '100', replyId: '200', uid: '999', text: '真实原文' })).toBeNull();
   });
 
   it('只接受 0~6 的整数作为合法账号等级', () => {

@@ -19,6 +19,13 @@ import { apiError, enrollment, protectedApi } from './api-access';
 import { postCommentReview, postOfficialAiAccountReview, postProfileReview, postSocialCommentReview } from './comment-review';
 import { createReviewBoardRouter } from './review-board-routes';
 import { parseSocialPlatform } from './comment-review-core';
+import {
+  buildIgnoredOldClientResponse,
+  extractWriteClientVersion,
+  isWriteApiRequest,
+  isWriteClientVersionAllowed,
+} from './client-version';
+import { getEffectiveMinWriteClientVersion } from './runtime-config';
 import { maybeCleanupRateLimit, checkRateLimit, RATE_LIMITS } from './rateLimit';
 import { AI_SCRIPT_LABEL_PREFIX, isValidCid, mergePartCache, PartCache, readLabelCache, selectVideoRecord } from './part-cache';
 import {
@@ -56,6 +63,21 @@ app.use(['/auth', '/api'], (req, res, next) => {
 });
 app.use('/auth', enrollment);
 app.use('/api', protectedApi);
+// 写入请求最小客户端版本门禁：低于最小版本时静默返回 200，不入库也不触发后续复核
+app.use('/api', (req, res, next) => {
+  const fullPath = req.originalUrl.split('?', 1)[0] || `/api${req.path}`;
+  if (!isWriteApiRequest(req.method, fullPath)) return next();
+  const minVersion = getEffectiveMinWriteClientVersion();
+  const version = extractWriteClientVersion(
+    (name) => req.header(name),
+    req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : null,
+  );
+  if (!isWriteClientVersionAllowed(version, minVersion)) {
+    res.json(buildIgnoredOldClientResponse(minVersion));
+    return;
+  }
+  next();
+});
 app.get('/api/session', (_req, res) => {
   res.json({ success: true });
 });

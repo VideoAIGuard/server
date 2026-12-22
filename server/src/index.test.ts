@@ -38,7 +38,7 @@ afterAll(async () => {
   rmSync(testDir, { recursive: true, force: true });
 });
 
-function signedHeaders(method: string, path: string, body = '', time = Date.now()) {
+function signedHeaders(method: string, path: string, body = '', time = Date.now(), clientVersion: string | null = '2.0.3') {
   const timestamp = String(time);
   const nonce = randomUUID();
   const digest = createHash('sha256').update(body).digest('hex');
@@ -47,6 +47,7 @@ function signedHeaders(method: string, path: string, body = '', time = Date.now(
   return {
     'Content-Type': 'application/json', 'X-VAG-Install': install, 'X-VAG-Nonce': nonce,
     'X-VAG-Time': timestamp, 'X-VAG-Signature': signature.toString('base64url'),
+    ...(clientVersion ? { 'X-VAG-Client-Version': clientVersion } : {}),
   };
 }
 
@@ -74,10 +75,37 @@ const adBody = {
   isDetectionConfident: true,
   accuracy: 'accurate',
   source: 'ai',
-  clientVersion: '1.4.3',
+  clientVersion: '2.0.3',
 };
 
 describe('自建缓存服务 API', () => {
+  it('写入接口拦截低版本或缺失版本号客户端并静默返回 200 不写库，读取接口不限版本', async () => {
+    const oldAdBody = JSON.stringify({ ...adBody, bvid: 'BV1old411c7mD', clientVersion: '1.9.9' });
+    const oldWrite = await http(appWithDb)
+      .post('/api/cache')
+      .set(signedHeaders('POST', '/api/cache', oldAdBody, Date.now(), '1.9.9'))
+      .send(oldAdBody);
+    expect(oldWrite.status).toBe(200);
+    expect(oldWrite.body).toEqual({
+      success: true,
+      data: { ignored: true, reason: 'client_version_too_old', minVersion: '2.0.0' },
+    });
+
+    // 低版本写入未落盘，且不带版本号的 GET 与 /api/batch 读取仍正常放行
+    const readRes = await http(appWithDb)
+      .get('/api/cache/BV1old411c7mD')
+      .set(signedHeaders('GET', '/api/cache/BV1old411c7mD', '', Date.now(), null));
+    expect(readRes.status).toBe(200);
+    expect(readRes.body).toEqual({ success: true, data: null, exists: false });
+
+    const batchBody = JSON.stringify({ bvids: ['BV1old411c7mD'] });
+    const batchRes = await http(appWithDb)
+      .post('/api/batch')
+      .set(signedHeaders('POST', '/api/batch', batchBody, Date.now(), null))
+      .send(batchBody);
+    expect(batchRes.status).toBe(200);
+    expect(batchRes.body.success).toBe(true);
+  });
   it('健康检查 /health 与 / 均返回服务信息', async () => {
     const health = await request(appWithDb).get('/health');
     expect(health.status).toBe(200);
