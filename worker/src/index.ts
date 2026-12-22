@@ -7,16 +7,19 @@ import {
 import {
   evaluateDualChannelReview,
   evaluateOfficialAiAccountReport,
+  evaluateProfileReview,
   evaluateSocialCommentReview,
   fetchBilibiliSpaceAccountInfo,
   fetchVerifiedBilibiliComment,
   isLlmReviewConfigured,
   parseCommentReport,
   parseOfficialAiAccountReport,
+  parseProfileReport,
   parseSocialCommentReport,
   parseSocialPlatform,
   parseStoredCommentCategory,
   reviewCommentWithFetch,
+  reviewProfileWithFetch,
   reviewSocialCommentWithFetch,
   sha256Hex,
   type CommentBlockCategory,
@@ -351,6 +354,76 @@ export default {
       } catch (error) {
         console.warn('官方 AI 账号复核失败', error instanceof Error ? error.message : '未知错误');
         return errorResponse('官方 AI 账号复核暂不可用', 502);
+      }
+    }
+
+    // POST /api/ai-comment-blocklist/profile（三平台个人主页画像双通道复核）
+    if (request.method === 'POST' && url.pathname === '/api/ai-comment-blocklist/profile') {
+      let body: Record<string, unknown>;
+      try {
+        body = await request.json() as Record<string, unknown>;
+      } catch {
+        return errorResponse('请求体必须是 JSON', 400);
+      }
+      const report = parseProfileReport(body);
+      if (!report) return errorResponse('需要有效的平台、作者标识、分类与主页画像信息', 400);
+
+      const reporterId = await resolveReporterId(request);
+      const fingerprint = await sha256Hex(JSON.stringify({
+        nickname: report.nickname,
+        sign: report.sign,
+        recentWorks: report.recentWorks,
+      }));
+      const verdictKey = `profile:${report.platform}:${report.category}:${report.authorId}:${fingerprint}`;
+      const modelConfig = {
+        baseUrl: env.MINIMAX_BASE_URL,
+        apiKey: env.MINIMAX_API_KEY,
+        model: env.MINIMAX_MODEL,
+        effort: env.COMMENT_REVIEW_EFFORT,
+      };
+      const llmEnabled = isLlmReviewConfigured(modelConfig);
+      const store = report.platform === 'bilibili'
+        ? createKvCommentStore(env.VIDEO_AD_GUARD_KV)
+        : createKvSocialCommentStore(env.VIDEO_AD_GUARD_KV, report.platform);
+
+      try {
+        const result = await evaluateProfileReview({
+          store,
+          report,
+          reporterId,
+          verdictKey,
+          fetchBilibiliSpaceAccount: report.platform === 'bilibili'
+            ? (uid) => fetchBilibiliSpaceAccountInfo(uid, AbortSignal.timeout(6_000), env.BILIBILI_REVIEW_COOKIE)
+            : undefined,
+          reviewWithLlm: llmEnabled
+            ? (item) => reviewProfileWithFetch(item, modelConfig)
+            : undefined,
+        });
+        if (result.status === 'unverified') return errorResponse('无法获取足够的主页画像信息', 422);
+        if (result.status === 'whitelisted') {
+          return jsonResponse({
+            success: true,
+            data: {
+              shared: false,
+              reason: 'whitelisted',
+              whitelistReason: result.whitelistReason,
+              category: result.category,
+            },
+          });
+        }
+        return jsonResponse({
+          success: true,
+          data: {
+            shared: result.shared,
+            reason: result.reason,
+            category: result.category,
+            reporters: result.reporters,
+            threshold: result.threshold,
+          },
+        });
+      } catch (error) {
+        console.warn(`个人主页(${report.platform})复核失败`, error instanceof Error ? error.message : '未知错误');
+        return errorResponse('主页复核暂不可用', 502);
       }
     }
 

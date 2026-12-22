@@ -16,7 +16,7 @@
 import express from 'express';
 import { AI_SCRIPT_KV_PREFIX, kvGet, kvPut, initDb, listSharedAiCommentEntries, listSharedSocialCommentEntries } from './db';
 import { apiError, enrollment, protectedApi } from './api-access';
-import { postCommentReview, postOfficialAiAccountReview, postSocialCommentReview } from './comment-review';
+import { postCommentReview, postOfficialAiAccountReview, postProfileReview, postSocialCommentReview } from './comment-review';
 import { parseSocialPlatform } from './comment-review-core';
 import { maybeCleanupRateLimit, checkRateLimit, RATE_LIMITS } from './rateLimit';
 import { AI_SCRIPT_LABEL_PREFIX, isValidCid, mergePartCache, PartCache, readLabelCache, selectVideoRecord } from './part-cache';
@@ -212,6 +212,14 @@ app.post('/api/ai-comment-blocklist/official', async (req, res) => {
     return errorResponse(res, '请求过于频繁', 429);
   }
   await postOfficialAiAccountReview(req, res);
+});
+
+app.post('/api/ai-comment-blocklist/profile', async (req, res) => {
+  maybeCleanupRateLimit();
+  if (!checkRateLimit(`ai-comment:profile:${req.ip}`, RATE_LIMITS.saveProfileBlocklist)) {
+    return errorResponse(res, '请求过于频繁', 429);
+  }
+  await postProfileReview(req, res);
 });
 
 // 抖音 / 小红书独立共享评论名单读取与双通道提交

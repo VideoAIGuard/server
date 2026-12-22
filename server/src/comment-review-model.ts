@@ -2,8 +2,10 @@
 import Anthropic from '@anthropic-ai/sdk';
 import {
   SYSTEM_PROMPT,
+  buildProfileReviewPayload,
   buildReviewPayload,
   buildSocialReviewPayload,
+  getProfileSystemPrompt,
   getSocialSystemPrompt,
   getSystemPromptForCategory,
   isLlmReviewConfigured,
@@ -11,6 +13,7 @@ import {
   validateModelConfig,
   type CommentBlockCategory,
   type CommentReviewModelConfig,
+  type ProfileReport,
   type SocialCommentReport,
   type VerifiedComment,
 } from './comment-review-core';
@@ -77,5 +80,12 @@ export async function reviewSocialComment(report: SocialCommentReport): Promise<
   return invokeAnthropicReview(
     getSocialSystemPrompt(report.platform, report.category),
     buildSocialReviewPayload(report),
+  );
+}
+
+export async function reviewProfile(report: ProfileReport): Promise<boolean> {
+  return invokeAnthropicReview(
+    getProfileSystemPrompt(report.platform, report.category),
+    buildProfileReviewPayload(report),
   );
 }

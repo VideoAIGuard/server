@@ -4,20 +4,30 @@ import {
   AD_SYSTEM_PROMPT,
   AI_SYSTEM_PROMPT,
   BILIBILI_OFFICIAL_AI_NOTICE_ID,
+  BILIBILI_PROFILE_AI_SYSTEM_PROMPT,
   DOUYIN_AD_SYSTEM_PROMPT,
   DOUYIN_AI_SYSTEM_PROMPT,
+  DOUYIN_PROFILE_AD_SYSTEM_PROMPT,
+  DOUYIN_PROFILE_AI_SYSTEM_PROMPT,
+  DOUYIN_PROFILE_SCAM_SYSTEM_PROMPT,
   DOUYIN_SCAM_SYSTEM_PROMPT,
   SCAM_SYSTEM_PROMPT,
   XIAOHONGSHU_AD_SYSTEM_PROMPT,
   XIAOHONGSHU_AI_SYSTEM_PROMPT,
+  XIAOHONGSHU_PROFILE_AD_SYSTEM_PROMPT,
+  XIAOHONGSHU_PROFILE_AI_SYSTEM_PROMPT,
+  XIAOHONGSHU_PROFILE_SCAM_SYSTEM_PROMPT,
   XIAOHONGSHU_SCAM_SYSTEM_PROMPT,
+  buildProfileReviewPayload,
   buildSocialReviewPayload,
   checkCommentWhitelist,
   evaluateDualChannelReview,
   evaluateOfficialAiAccountReport,
+  evaluateProfileReview,
   evaluateSocialCommentReview,
   extractVerifiedComment,
   fetchBilibiliFollowerCount,
+  getProfileSystemPrompt,
   getSocialSystemPrompt,
   getSystemPromptForCategory,
   isBilibiliOfficialAiNotice,
@@ -25,6 +35,7 @@ import {
   parseBilibiliLevel,
   parseCommentReport,
   parseOfficialAiAccountReport,
+  parseProfileReport,
   parseSocialCommentReport,
   parseStoredCommentCategory,
   type BilibiliReply,
@@ -482,6 +493,94 @@ describe('评论核验、白名单与三分类双通道复核', () => {
     });
     expect(second).toEqual({ status: 'ok', shared: true, reason: 'quorum', category: 'ai', reporters: 2, threshold: 2 });
     expect(xhsStore.shared.get(xhsReport!.authorId)).toBe('quorum:ai');
+  });
+
+  it('三平台个人主页画像复核：独立 Prompt 隔离字段、B 站保留白名单与官方直通、抖音小红书走双通道', async () => {
+    expect(getProfileSystemPrompt('bilibili', 'ai')).toBe(BILIBILI_PROFILE_AI_SYSTEM_PROMPT);
+    for (const prompt of [
+      DOUYIN_PROFILE_AI_SYSTEM_PROMPT, DOUYIN_PROFILE_AD_SYSTEM_PROMPT, DOUYIN_PROFILE_SCAM_SYSTEM_PROMPT,
+      XIAOHONGSHU_PROFILE_AI_SYSTEM_PROMPT, XIAOHONGSHU_PROFILE_AD_SYSTEM_PROMPT, XIAOHONGSHU_PROFILE_SCAM_SYSTEM_PROMPT,
+    ]) {
+      expect(prompt).not.toContain('level');
+      expect(prompt).not.toContain('LV');
+    }
+
+    // 1. B 站主页：命中官方 AI 标记零模型成本直通，LV6 受白名单保护
+    const biliStore = createMemoryStore();
+    const biliAiReport = parseProfileReport({ platform: 'bilibili', authorId: '3747581299526926', category: 'ai' });
+    expect(biliAiReport).not.toBeNull();
+    let llmCalled = false;
+    const officialFast = await evaluateProfileReview({
+      store: biliStore,
+      report: biliAiReport!,
+      reporterId: 'install-1',
+      verdictKey: 'p-bili-1',
+      fetchBilibiliSpaceAccount: async (uid) => ({
+        uid, nickname: '琉鱼LV666', sign: '吃白饭', level: 2, follower: 4, isOfficialAi: true, noticeContent: '此账号疑为AI账号',
+      }),
+      reviewWithLlm: async () => { llmCalled = true; return false; },
+    });
+    expect(officialFast).toEqual({ status: 'ok', shared: true, reason: 'bili_official', category: 'ai' });
+    expect(llmCalled).toBe(false);
+
+    const biliWlReport = parseProfileReport({ platform: 'bilibili', authorId: '2', category: 'ad' });
+    const biliWl = await evaluateProfileReview({
+      store: biliStore,
+      report: biliWlReport!,
+      reporterId: 'install-1',
+      verdictKey: 'p-bili-wl',
+      fetchBilibiliSpaceAccount: async (uid) => ({
+        uid, nickname: '碧诗', sign: '', level: 6, follower: 1000000, isOfficialAi: false, noticeContent: '',
+      }),
+    });
+    expect(biliWl).toEqual({ status: 'whitelisted', whitelistReason: 'level_6', category: 'ad' });
+
+    // 2. 抖音主页：Payload 不含 level，单用户 + LLM 通过立即写入抖音共享池
+    const dyProfile = parseProfileReport({
+      platform: 'douyin',
+      authorId: 'MS4wLjABAAAA_profile_bot_00000001',
+      category: 'scam',
+      nickname: '同城夜聊福利',
+      sign: '点主页置顶看惊喜 纸飞机同步',
+      follower: 280,
+      recentWorks: ['私信发福利', '同城加群'],
+    });
+    expect(dyProfile).not.toBeNull();
+    expect(JSON.parse(buildProfileReviewPayload(dyProfile!))).toEqual({
+      category: 'scam',
+      nickname: '同城夜聊福利',
+      sign: '点主页置顶看惊喜 纸飞机同步',
+      follower: 280,
+      recentWorks: ['私信发福利', '同城加群'],
+    });
+    const dyStore = createMemoryStore();
+    const dyHit = await evaluateProfileReview({
+      store: dyStore,
+      report: dyProfile!,
+      reporterId: 'install-A',
+      verdictKey: 'p-dy-1',
+      reviewWithLlm: async () => true,
+    });
+    expect(dyHit).toEqual({ status: 'ok', shared: true, reason: 'llm', category: 'scam', reporters: 1, threshold: 2 });
+    expect(dyStore.shared.get(dyProfile!.authorId)).toBe('llm:scam');
+
+    // 3. 小红书主页：信息全空被 400 拦截，有效画像通过 2 名独立用户仲裁入池
+    expect(parseProfileReport({ platform: 'xiaohongshu', authorId: '698956ea0000000019031991', category: 'ad' })).toBeNull();
+    const xhsProfile = parseProfileReport({
+      platform: 'xiaohongshu',
+      authorId: '698956ea0000000019031991',
+      category: 'ad',
+      nickname: '代充专营店',
+      sign: '加绿泡泡领券',
+      recentWorks: ['全网最低会员代充'],
+    });
+    const xhsStore = createMemoryStore();
+    expect(await evaluateProfileReview({
+      store: xhsStore, report: xhsProfile!, reporterId: 'u1', verdictKey: 'p-xhs-1',
+    })).toEqual({ status: 'ok', shared: false, reason: 'quorum_pending', category: 'ad', reporters: 1, threshold: 2 });
+    expect(await evaluateProfileReview({
+      store: xhsStore, report: xhsProfile!, reporterId: 'u2', verdictKey: 'p-xhs-1',
+    })).toEqual({ status: 'ok', shared: true, reason: 'quorum', category: 'ad', reporters: 2, threshold: 2 });
   });
 
   it('真实 B 站 /x/v2/reply/detail 与 /x/relation/stat 接口返回可解析的等级、昵称与粉丝数', async () => {

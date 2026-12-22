@@ -19,6 +19,7 @@ import { checkRateLimit } from './rateLimit';
 import {
   evaluateDualChannelReview,
   evaluateOfficialAiAccountReport,
+  evaluateProfileReview,
   evaluateSocialCommentReview,
   extractVerifiedComment,
   fetchBilibiliSpaceAccountInfo,
@@ -27,6 +28,7 @@ import {
   parseBilibiliLevel,
   parseCommentReport,
   parseOfficialAiAccountReport,
+  parseProfileReport,
   parseSocialCommentReport,
   sha256Hex,
   type BilibiliReply,
@@ -35,7 +37,7 @@ import {
   type OfficialAiReviewResult,
   type SocialCommentPlatform,
 } from './comment-review-core';
-import { getEnvReviewModelConfig, reviewComment, reviewSocialComment } from './comment-review-model';
+import { getEnvReviewModelConfig, reviewComment, reviewProfile, reviewSocialComment } from './comment-review-model';
 
 export { extractVerifiedComment, parseBilibiliLevel, type BilibiliReply };
 
@@ -55,7 +57,7 @@ export async function postCommentReview(req: Request, res: Response): Promise<vo
   const report = parseCommentReport(req.body);
   if (!report) return apiError(res, 400, '需要有效的视频编号、评论编号、作者 UID、评论原文与合法分类');
   const reporterId = String(res.locals.installId || '');
-  if (!checkRateLimit(`comment:install:${reporterId}`, { max: 3, windowMs: 60_000 })) {
+  if (!checkRateLimit(`comment:install:${reporterId}`, { max: 10, windowMs: 60_000 })) {
     return apiError(res, 429, '举报过于频繁');
   }
 
@@ -121,7 +123,7 @@ export async function postOfficialAiAccountReview(req: Request, res: Response): 
   const report = parseOfficialAiAccountReport(req.body);
   if (!report) return apiError(res, 400, '需要有效的作者 UID');
   const reporterId = String(res.locals.installId || '');
-  if (!checkRateLimit(`comment:official:install:${reporterId}`, { max: 8, windowMs: 60_000 })) {
+  if (!checkRateLimit(`comment:official:install:${reporterId}`, { max: 10, windowMs: 60_000 })) {
     return apiError(res, 429, '官方标识上报过于频繁');
   }
 
@@ -177,7 +179,7 @@ export async function postSocialCommentReview(
   const report = parseSocialCommentReport(platform, req.body);
   if (!report) return apiError(res, 400, '需要有效的作品编号、作者标识、评论原文与合法分类');
   const reporterId = String(res.locals.installId || '');
-  if (!checkRateLimit(`comment:social:${platform}:install:${reporterId}`, { max: 5, windowMs: 60_000 })) {
+  if (!checkRateLimit(`comment:social:${platform}:install:${reporterId}`, { max: 10, windowMs: 60_000 })) {
     return apiError(res, 429, '举报过于频繁');
   }
 
@@ -231,5 +233,76 @@ export async function postSocialCommentReview(
       : { type: error instanceof Error ? error.name : 'UnknownError', message: error instanceof Error ? error.message : '' };
     console.warn(`社交平台(${platform})评论复核失败`, detail);
     apiError(res, 502, '评论复核暂不可用');
+  }
+}
+
+/** 复核三平台（B 站 / 抖音 / 小红书）个人主页画像举报，通过后直接写入对应平台共享屏蔽池。 */
+export async function postProfileReview(req: Request, res: Response): Promise<void> {
+  const report = parseProfileReport(req.body);
+  if (!report) return apiError(res, 400, '需要有效的平台、作者标识、分类与主页画像信息');
+  const reporterId = String(res.locals.installId || '');
+  if (!checkRateLimit(`profile:${report.platform}:install:${reporterId}`, { max: 10, windowMs: 60_000 })) {
+    return apiError(res, 429, '举报过于频繁');
+  }
+
+  const fingerprint = await sha256Hex(JSON.stringify({
+    nickname: report.nickname,
+    sign: report.sign,
+    recentWorks: report.recentWorks,
+  }));
+  const verdictKey = `profile:${report.platform}:${report.category}:${report.authorId}:${fingerprint}`;
+  const inFlightKey = `${verdictKey}:${reporterId}`;
+
+  let job = reviewInFlight.get(inFlightKey);
+  if (!job) {
+    if (reviewInFlight.size >= MAX_CONCURRENT) return apiError(res, 429, '复核繁忙，请稍后重试');
+    const llmEnabled = isLlmReviewConfigured(getEnvReviewModelConfig());
+    const store = report.platform === 'bilibili'
+      ? lmdbStore
+      : createSocialCommentLmdbStore(report.platform);
+    job = evaluateProfileReview({
+      store,
+      report,
+      reporterId,
+      verdictKey,
+      fetchBilibiliSpaceAccount: report.platform === 'bilibili'
+        ? (uid) => fetchBilibiliSpaceAccountInfo(uid, AbortSignal.timeout(6_000), process.env.BILIBILI_REVIEW_COOKIE)
+        : undefined,
+      reviewWithLlm: llmEnabled ? (item) => reviewProfile(item) : undefined,
+    }).finally(() => reviewInFlight.delete(inFlightKey));
+    reviewInFlight.set(inFlightKey, job);
+  }
+
+  try {
+    const result = await job;
+    if (result.status === 'unverified') return apiError(res, 422, '无法获取足够的主页画像信息');
+    if (result.status === 'whitelisted') {
+      res.json({
+        success: true,
+        data: {
+          shared: false,
+          reason: 'whitelisted',
+          whitelistReason: result.whitelistReason,
+          category: result.category,
+        },
+      });
+      return;
+    }
+    res.json({
+      success: true,
+      data: {
+        shared: result.shared,
+        reason: result.reason,
+        category: result.category,
+        reporters: result.reporters,
+        threshold: result.threshold,
+      },
+    });
+  } catch (error) {
+    const detail = error instanceof Anthropic.APIError
+      ? { type: error.name, status: error.status, requestId: error.requestID }
+      : { type: error instanceof Error ? error.name : 'UnknownError', message: error instanceof Error ? error.message : '' };
+    console.warn(`个人主页(${report.platform})复核失败`, detail);
+    apiError(res, 502, '主页复核暂不可用');
   }
 }

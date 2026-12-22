@@ -19,8 +19,9 @@ export const RATE_LIMITS: Record<string, RateLimitConfig> = {
   saveAiScript: { windowMs: 60_000, max: 10 },
   getBatch: { windowMs: 1000, max: 2 },
   getAiCommentBlocklist: { windowMs: 10_000, max: 2 },
-  saveAiCommentBlocklist: { windowMs: 60_000, max: 8 },
-  saveOfficialAiAccount: { windowMs: 60_000, max: 16 },
+  saveAiCommentBlocklist: { windowMs: 60_000, max: 20 },
+  saveOfficialAiAccount: { windowMs: 60_000, max: 20 },
+  saveProfileBlocklist: { windowMs: 60_000, max: 20 },
 };
 
 const RATE_LIMIT_CLEANUP_INTERVAL = 100;

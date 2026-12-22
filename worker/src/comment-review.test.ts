@@ -185,4 +185,63 @@ describe('Cloudflare Worker 功能同步与三分类评论复核', () => {
       data: { platform: 'xiaohongshu', authors: [], uids: [], entries: [] },
     });
   });
+
+  it('POST /api/ai-comment-blocklist/profile 支持三平台个人主页双通道复核并同步进对应平台共享名单', async () => {
+    const kv = createMemoryKv();
+    const env: Env = { VIDEO_AD_GUARD_KV: kv };
+    const xhsUid = '698956ea0000000019038888';
+
+    const p1 = await worker.fetch(new Request('https://cf.example.com/api/ai-comment-blocklist/profile', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-VAG-Install': 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+      },
+      body: JSON.stringify({
+        platform: 'xiaohongshu',
+        authorId: xhsUid,
+        category: 'scam',
+        nickname: '免费福利小助手',
+        sign: '加绿泡泡看置顶',
+        recentWorks: ['日结兼职刷单'],
+      }),
+    }), env);
+    expect(p1.status).toBe(200);
+    expect(await p1.json()).toMatchObject({
+      success: true,
+      data: { shared: false, reason: 'quorum_pending', category: 'scam', reporters: 1, threshold: 2 },
+    });
+
+    const p2 = await worker.fetch(new Request('https://cf.example.com/api/ai-comment-blocklist/profile', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-VAG-Install': 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+      },
+      body: JSON.stringify({
+        platform: 'xiaohongshu',
+        authorId: xhsUid,
+        category: 'scam',
+        nickname: '免费福利小助手',
+        sign: '加绿泡泡看置顶',
+        recentWorks: ['日结兼职刷单'],
+      }),
+    }), env);
+    expect(p2.status).toBe(200);
+    expect(await p2.json()).toMatchObject({
+      success: true,
+      data: { shared: true, reason: 'quorum', category: 'scam', reporters: 2, threshold: 2 },
+    });
+
+    const xhsList = await worker.fetch(new Request('https://cf.example.com/api/ai-comment-blocklist/xiaohongshu'), env);
+    expect(await xhsList.json()).toEqual({
+      success: true,
+      data: {
+        platform: 'xiaohongshu',
+        authors: [xhsUid],
+        uids: [xhsUid],
+        entries: [{ uid: xhsUid, authorId: xhsUid, category: 'scam' }],
+      },
+    });
+  });
 });
