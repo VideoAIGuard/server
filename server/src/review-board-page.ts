@@ -111,11 +111,14 @@ export function renderPublicBoardHtml(): string {
   <style>
     ${SHARED_BOARD_CSS}
     .account-table-wrap {
-      overflow-x: auto;
+      overflow-x: clip;
       background: var(--surface);
       border: 1px solid var(--border);
       border-radius: var(--radius);
       box-shadow: var(--shadow);
+    }
+    @media (max-width: 820px) {
+      .account-table-wrap { overflow-x: auto; }
     }
     table.dir-table {
       width: 100%;
@@ -576,7 +579,7 @@ export function renderAdminBoardHtml(): string {
     .card-actions-left { font-size: 12.5px; color: var(--text-secondary); }
     .card-actions-right { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
     .manual-cat-select {
-      height: 30px; padding: 0 26px 0 10px;
+      height: 30px; padding: 0 10px;
       border: 1px solid var(--border); border-radius: 7px;
       background-color: var(--surface); color: var(--text); font-size: 12px;
     }
@@ -656,12 +659,7 @@ export function renderAdminBoardHtml(): string {
       outline: none;
     }
     .config-editor select {
-      appearance: none;
-      -webkit-appearance: none;
-      background-image: var(--select-arrow);
-      background-repeat: no-repeat;
-      background-position: right 10px center;
-      padding-right: 28px;
+      cursor: pointer;
     }
     .config-editor input:focus, .config-editor select:focus {
       border-color: var(--pink);

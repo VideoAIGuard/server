@@ -37,7 +37,6 @@ export const SHARED_BOARD_CSS = `
     --radius: 14px;
     --radius-sm: 9px;
     --shadow: 0 1px 3px rgba(15, 23, 42, 0.04), 0 4px 14px rgba(15, 23, 42, 0.035);
-    --select-arrow: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12' fill='none'%3E%3Cpath d='M3 4.5L6 7.5L9 4.5' stroke='%23687082' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
   }
   * { box-sizing: border-box; }
   body {
@@ -380,13 +379,8 @@ export const SHARED_BOARD_CSS = `
     transition: border-color 0.15s ease, box-shadow 0.15s ease;
   }
   .filters select, select.input, select.manual-cat-select {
-    appearance: none;
-    -webkit-appearance: none;
-    background-image: var(--select-arrow);
-    background-repeat: no-repeat;
-    background-position: right 10px center;
-    padding-right: 28px;
     cursor: pointer;
+    padding: 0 12px;
   }
   .filters input { min-width: 210px; }
   .filters select:focus, .filters input:focus, .input:focus {
