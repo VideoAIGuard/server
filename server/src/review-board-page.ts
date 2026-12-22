@@ -1414,11 +1414,6 @@ export function renderAdminBoardHtml(): string {
         const sel = btn.closest('.card-actions-right')?.querySelector('.manual-cat-select');
         if (sel) category = sel.value;
 
-        if (action === 'remove') {
-          if (!window.confirm('确认将 ' + (PLATFORM_LABEL[platform] || platform) + ' 账号「' + name + '」（' + authorId + '）移出共享屏蔽池并清空累计举报计数？')) return;
-        } else if (action === 'dismiss') {
-          if (!window.confirm('确认直接排除 ' + (PLATFORM_LABEL[platform] || platform) + ' 账号「' + name + '」（' + authorId + '）并清空待审核举报计数？')) return;
-        }
         const orig = btn.textContent;
         btn.disabled = true;
         btn.textContent = '处理中…';
@@ -1498,7 +1493,6 @@ export function renderAdminBoardHtml(): string {
         const resetBtn = evt.target && evt.target.closest ? evt.target.closest('button[data-cfg-reset]') : null;
         if (resetBtn) {
           const key = resetBtn.dataset.cfgReset;
-          if (!window.confirm('确认清除 ' + key + ' 的运行时覆写并回退到 .env / 默认值？')) return;
           resetBtn.disabled = true;
           try {
             const data = await apiFetch('/reviews/admin/api/config/' + encodeURIComponent(key), { method: 'DELETE' });
