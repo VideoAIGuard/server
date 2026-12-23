@@ -17,6 +17,7 @@ import express from 'express';
 import { AI_SCRIPT_KV_PREFIX, kvGet, kvPut, initDb, listSharedAiCommentEntries, listSharedSocialCommentEntries } from './db';
 import { apiError, enrollment, protectedApi } from './api-access';
 import { postCommentReview, postOfficialAiAccountReview, postProfileReview, postSocialCommentReview } from './comment-review';
+import { BRAND_ICON_PNG } from './brand-icon';
 import { createReviewBoardRouter } from './review-board-routes';
 import { parseSocialPlatform } from './comment-review-core';
 import {
@@ -85,6 +86,13 @@ app.get('/api/session', (_req, res) => {
 function errorResponse(res: express.Response, message: string, status = 400): void {
   res.status(status).json({ success: false, error: message });
 }
+
+// 站点图标（供浏览器标签页 favicon 与看板左上角品牌徽标复用）
+app.get(['/favicon.ico', '/favicon.png'], (_req, res) => {
+  res.setHeader('Content-Type', 'image/png');
+  res.setHeader('Cache-Control', 'public, max-age=86400');
+  res.send(BRAND_ICON_PNG);
+});
 
 // 健康检查（/health 为标准探活路径，保留 / 兼容）
 app.get(['/', '/health'], (_req, res) => {

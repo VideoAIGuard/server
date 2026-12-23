@@ -79,16 +79,10 @@ export const SHARED_BOARD_CSS = `
   .brand-logo {
     width: 38px;
     height: 38px;
-    border-radius: 11px;
-    background: linear-gradient(135deg, #ff6699, #e0457d);
-    color: #fff;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    font-weight: 800;
-    font-size: 15px;
-    letter-spacing: -0.02em;
-    box-shadow: 0 4px 12px rgba(224, 69, 125, 0.28);
+    border-radius: 10px;
+    object-fit: cover;
+    display: block;
+    box-shadow: 0 3px 10px rgba(0, 0, 0, 0.14);
     flex-shrink: 0;
   }
   .brand h1 { margin: 0; font-size: 19px; font-weight: 700; letter-spacing: -0.015em; }

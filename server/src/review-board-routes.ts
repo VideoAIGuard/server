@@ -113,7 +113,7 @@ export function createReviewBoardRouter(): Router {
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
     res.setHeader('Cache-Control', 'no-store');
     if (!isPublicBoardEnabled()) {
-      res.status(503).send('<!DOCTYPE html><html lang="zh-CN"><meta charset="UTF-8"><title>VideoAIGuard 数据看板</title><body style="font-family:sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;background:#f6f7fb;color:#555;"><div style="text-align:center;"><h2>公开数据看板当前暂未开放</h2><p>管理员已在后台临时关闭公开展示，请稍后再试。</p></div></body></html>');
+      res.status(503).send('<!DOCTYPE html><html lang="zh-CN"><head><meta charset="UTF-8"><title>VideoAIGuard 数据看板</title><link rel="icon" type="image/png" href="/favicon.png"></head><body style="font-family:sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;background:#f6f7fb;color:#555;"><div style="text-align:center;"><h2>公开数据看板当前暂未开放</h2><p>管理员已在后台临时关闭公开展示，请稍后再试。</p></div></body></html>');
       return;
     }
     res.send(renderPublicBoardHtml());

@@ -110,6 +110,8 @@ export function renderPublicBoardHtml(): string {
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>VideoAIGuard · 共享审核实时数据看板</title>
+  <link rel="icon" type="image/png" href="/favicon.png" />
+  <link rel="apple-touch-icon" href="/favicon.png" />
   <style>
     ${SHARED_BOARD_CSS}
     .account-table-wrap {
@@ -170,7 +172,7 @@ export function renderPublicBoardHtml(): string {
   <div class="container">
     <div class="topbar">
       <div class="brand">
-        <div class="brand-logo">AI</div>
+        <img class="brand-logo" src="/favicon.png" alt="VideoAIGuard" />
         <div>
           <h1>VideoAIGuard 共享审核实时数据看板</h1>
           <div class="brand-sub" id="subStatus">加载中…</div>
@@ -493,6 +495,8 @@ export function renderAdminBoardHtml(): string {
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>VideoAIGuard Admin · 审核与运维控制台</title>
+  <link rel="icon" type="image/png" href="/favicon.png" />
+  <link rel="apple-touch-icon" href="/favicon.png" />
   <style>
     ${SHARED_BOARD_CSS}
     .login-shell {
@@ -665,7 +669,7 @@ export function renderAdminBoardHtml(): string {
   <div class="login-shell" id="loginShell">
     <div class="login-card">
       <div class="brand" style="margin-bottom:18px;">
-        <div class="brand-logo">AI</div>
+        <img class="brand-logo" src="/favicon.png" alt="VideoAIGuard" />
         <div>
           <strong style="font-size:17px;">VideoAIGuard Admin</strong>
         </div>
@@ -684,7 +688,7 @@ export function renderAdminBoardHtml(): string {
   <div class="container" id="adminShell" style="display:none;">
     <div class="topbar">
       <div class="brand">
-        <div class="brand-logo">AI</div>
+        <img class="brand-logo" src="/favicon.png" alt="VideoAIGuard" />
         <div>
           <h1>VideoAIGuard Admin</h1>
           <div class="brand-sub" id="adminSubStatus">同步中…</div>
