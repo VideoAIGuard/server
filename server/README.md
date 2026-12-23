@@ -17,7 +17,7 @@
 ### 1. 获取后端代码并配置环境变量
 
 ```bash
-git clone https://github.com/ZeroTang05/VideoAIGuard-server.git
+git clone https://github.com/VideoAIGuard/server.git
 cd VideoAIGuard-server/server
 cp .env.example .env
 ```

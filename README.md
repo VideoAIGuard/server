@@ -1,6 +1,6 @@
 # VideoAIGuard-server
 
-[VideoAIGuard](https://github.com/ZeroTang05/VideoAdGuard) 的独立共享缓存与 AI 评论复核后端仓库，用于社区自建或众包托管共享节点。
+[VideoAIGuard](https://github.com/VideoAIGuard/plugin) 的独立共享缓存与 AI 评论复核后端仓库，用于社区自建或众包托管共享节点。
 
 ## 仓库结构
 
@@ -20,7 +20,7 @@
 一台 1 核 512 MB 内存的 VPS 即可运行（内置 LMDB，无外部数据库依赖）：
 
 ```bash
-git clone https://github.com/ZeroTang05/VideoAIGuard-server.git
+git clone https://github.com/VideoAIGuard/server.git
 cd VideoAIGuard-server/server
 cp .env.example .env
 # 按需编辑 .env：自定义 HOST_PORT、反代信任地址 CACHE_TRUST_PROXY，以及可选的 MiniMax 评论复核密钥
@@ -28,7 +28,7 @@ docker compose up -d
 curl http://127.0.0.1:8787/health
 ```
 
-配置 HTTPS 反向代理后，在 [VideoAIGuard](https://github.com/ZeroTang05/VideoAdGuard) 浏览器扩展设置底部的 **「共享后端」** 中将你的节点添加为主用或备用（支持自定义域名与端口，例如 `https://vag-api.example.com` 或 `https://vag-api.example.com:8443`）即可接入。
+配置 HTTPS 反向代理后，在 [VideoAIGuard](https://github.com/VideoAIGuard/plugin) 浏览器扩展设置底部的 **「共享后端」** 中将你的节点添加为主用或备用（支持自定义域名与端口，例如 `https://vag-api.example.com` 或 `https://vag-api.example.com:8443`）即可接入。
 
 完整部署说明请查看 [`server/README.md`](./server/README.md) 与 [`worker/README.md`](./worker/README.md)。
 
